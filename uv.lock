@@ -2339,7 +2339,7 @@ requires-dist = [
     { name = "tahweel", specifier = ">=0.2.0" },
     { name = "telethon", specifier = ">=1.44.0" },
     { name = "wikipedia", specifier = ">=1.4.0" },
-    { name = "yt-dlp", extras = ["default", "curl-cffi"], specifier = ">=2026.10.26" },
+    { name = "yt-dlp", extras = ["default", "curl-cffi"], specifier = ">=2026.11.24.232653.dev0" },
 ]
 
 [package.metadata.requires-dev]
@@ -2655,11 +2655,11 @@ wheels = [
 
 [[package]]
 name = "yt-dlp"
-version = "2026.10.26"
+version = "2026.11.24.232653.dev0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/83/31/4be3987022a6244550ab6a3afe45ad10ac10b5e5ab8874bd8eecc7f8b937/yt_dlp-2026.10.26.tar.gz", hash = "sha256:abe5c6b94c3b2f0560500add1c42e0a97641752743a5b65588ac2007a6e23eb6", size = 3048880, upload-time = "2026-10-26T22:25:26.931Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/88/19/c412e9a947a64f40d09bdbbbd10448026466af2093dc445450fb9a6d89d3/yt_dlp-2026.11.24.232653.dev0.tar.gz", hash = "sha256:adf0414b54844070275a24feff1240c00e77c953b4ebf5fc5ce22f4aaf4cc7f8", size = 3052115, upload-time = "2026-11-24T23:33:03.345Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/7f/3d/16ea7d5638cf585991f2c5705e8083688dde633d32d0871f2404e0f4d827/yt_dlp-2026.10.26-py3-none-any.whl", hash = "sha256:a05c5b5d8562f7e8a62f5334348b406af4930d56d3a65f8021d14af0e22339ae", size = 3186201, upload-time = "2026-10-26T22:25:24.877Z" },
+    { url = "https://files.pythonhosted.org/packages/99/70/b68285a2d10619cdf0202afbf50c3c12d8ebb8805478993027b7206975ce/yt_dlp-2026.11.24.232653.dev0-py3-none-any.whl", hash = "sha256:d9efc48001599179033cf97b9cb2c268be52eea10d068cb7a54e19f70aed7bf8", size = 3186866, upload-time = "2026-11-24T23:33:00.663Z" },
 ]
 
 [package.optional-dependencies]

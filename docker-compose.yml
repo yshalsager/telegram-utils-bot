@@ -18,6 +18,7 @@ services:
       - ./downloads:/code/app/downloads
       - ./tmp:/code/app/tmp
       - ./state:/code/app/state
+      - ./state/youtube-cookies:/code/app/state/youtube-cookies:ro
       - /etc/localtime:/etc/localtime:ro
     depends_on:
       - bgutil-provider

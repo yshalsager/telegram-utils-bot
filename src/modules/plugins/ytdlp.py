@@ -37,7 +37,15 @@ from src.utils.telegram import (
     send_progress_message,
 )
 
-cookies_file = STATE_DIR / 'cookies.txt'
+
+def get_cookie_options(state_dir: Path) -> dict[str, Any]:
+    profile = state_dir / 'youtube-cookies'
+    if (profile / 'cookies.sqlite').is_file():
+        return {'cookiesfrombrowser': ('firefox', str(profile.absolute()))}
+    cookies_file = state_dir / 'cookies.txt'
+    return {'cookiefile': str(cookies_file.absolute())} if cookies_file.exists() else {}
+
+
 netrc_file = STATE_DIR / '.netrc'
 ytdlp_proxy = (
     getenv('YTDLP_PROXY')
@@ -50,9 +58,8 @@ use_aria2 = not ytdlp_proxy.lower().startswith(
     ('socks4://', 'socks4a://', 'socks5://', 'socks5h://')
 )
 
-cookies = {'cookiefile': str(cookies_file.absolute())} if cookies_file.exists() else {}
 params = {
-    **cookies,
+    **get_cookie_options(STATE_DIR),
     'quiet': True,
     'no_color': True,
     'nocheckcertificate': True,
@@ -84,6 +91,7 @@ if netrc_file.exists():
 
 # https://github.com/Brainicism/bgutil-ytdlp-pot-provider
 params['extractor_args'] = {
+    'youtube': {'player_client': ['default'], 'skip': ['hls']},
     'youtubepot-bgutilhttp': {'base_url': ['http://bgutil-provider:4416']},
 }
 

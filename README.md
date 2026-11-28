@@ -145,6 +145,53 @@ Before setting up the bot:
 docker compose up --build -d
 ```
 
+### YouTube cookies (Firefox on the Docker host)
+
+Use a dedicated Firefox profile with a spare Google account; yt-dlp usage can lead to account suspension.
+Keep Firefox running with a YouTube tab open so its session cookies continue rotating.
+
+On the server's graphical desktop, start Firefox and sign in:
+
+```bash
+mkdir -p "$HOME/snap/firefox/common/youtube-bot"
+chmod 700 "$HOME/snap/firefox/common/youtube-bot"
+firefox --no-remote --profile "$HOME/snap/firefox/common/youtube-bot" https://www.youtube.com/
+```
+
+If Snap reports `is not a snap cgroup`, launch it in a user scope instead:
+
+```bash
+systemd-run --user --scope -- firefox --no-remote --profile "$HOME/snap/firefox/common/youtube-bot" https://www.youtube.com/
+```
+
+The helper uses SQLite's backup API to include committed WAL updates, then atomically replaces a private snapshot every 20 seconds.
+It never edits the live Firefox database. Install its user service (paths assume `~/telegram-utils-bot`):
+
+```bash
+cd ~/telegram-utils-bot
+mkdir -p ~/.config/systemd/user
+cp scripts/youtube-cookie-snapshot.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now youtube-cookie-snapshot.service
+journalctl --user -u youtube-cookie-snapshot.service -n 10 --no-pager
+```
+
+Wait for `Cookie snapshot refreshed`, then rebuild/recreate the bot:
+
+```bash
+docker compose up --build -d --no-deps telegram_utils_bot
+```
+
+Compose mounts `state/youtube-cookies` read-only into the bot. When its `cookies.sqlite` exists at bot startup,
+yt-dlp reads it as a Firefox profile and does not load or overwrite the old `state/cookies.txt`.
+Without a snapshot, the existing exported-cookie behavior is preserved. Restart the bot after first enabling the snapshot.
+Both the live profile and snapshot contain account credentials: never share, commit, or publish them.
+The service only refreshes cookies; Firefox must remain running separately, including after server restarts.
+
+For YouTube extraction failures, upgrade yt-dlp to the latest nightly before changing clients or runtimes.
+Keep the bgutil server and plugin versions matched; verify `http://127.0.0.1:4416/ping` responds on the host.
+Deno is already installed in the bot image and is yt-dlp's default JS runtime.
+
 ### Without Docker
 
 1. Install system dependencies:

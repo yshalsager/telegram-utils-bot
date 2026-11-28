@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh Firefox cookies for YouTube downloads
+
+[Service]
+ExecStart=/usr/bin/python3 %h/telegram-utils-bot/scripts/firefox_cookie_snapshot.py %h/snap/firefox/common/youtube-bot %h/telegram-utils-bot/state/youtube-cookies
+Restart=on-failure
+RestartSec=20
+UMask=0077
+
+[Install]
+WantedBy=default.target
