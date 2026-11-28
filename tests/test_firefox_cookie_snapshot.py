@@ -14,6 +14,7 @@ class FirefoxCookieSnapshotTest(TestCase):
             profile.mkdir()
             destination = Path(directory) / 'snapshot'
             with closing(sqlite3.connect(profile / 'cookies.sqlite')) as source:
+                source.execute('PRAGMA locking_mode=EXCLUSIVE')
                 source.execute('PRAGMA journal_mode=WAL')
                 source.execute('CREATE TABLE cookies (value TEXT)')
                 source.execute("INSERT INTO cookies VALUES ('first')")
@@ -36,6 +37,12 @@ class FirefoxCookieSnapshotTest(TestCase):
             snapshot.write_bytes(b'previous snapshot')
             with self.assertRaises(FileNotFoundError):  # noqa: PT027
                 refresh_snapshot(Path(directory) / 'missing', destination)
+            assert snapshot.read_bytes() == b'previous snapshot'
+            profile = Path(directory) / 'profile'
+            profile.mkdir()
+            (profile / 'cookies.sqlite').write_bytes(b'corrupt database')
+            with self.assertRaises(sqlite3.DatabaseError):  # noqa: PT027
+                refresh_snapshot(profile, destination)
             assert snapshot.read_bytes() == b'previous snapshot'
 
     def test_rejects_overwriting_live_profile(self) -> None:

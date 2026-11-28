@@ -1,0 +1,11 @@
+[Unit]
+Description=Keep the dedicated YouTube Firefox session alive
+
+[Service]
+ExecStart=/usr/bin/systemd-run --user --scope --collect --unit=snap.firefox.firefox-youtube-headless -- /usr/bin/firefox --headless --no-remote --profile %h/snap/firefox/common/youtube-bot https://www.youtube.com/
+ExecStop=/usr/bin/systemctl --user stop snap.firefox.firefox-youtube-headless.scope
+Restart=on-failure
+RestartSec=20
+
+[Install]
+WantedBy=default.target

@@ -161,11 +161,13 @@ firefox --no-remote --profile "$HOME/snap/firefox/common/youtube-bot" https://ww
 If Snap reports `is not a snap cgroup`, launch it in a user scope instead:
 
 ```bash
-systemd-run --user --scope -- firefox --no-remote --profile "$HOME/snap/firefox/common/youtube-bot" https://www.youtube.com/
+systemd-run --user --scope --unit="snap.firefox.firefox-$(cat /proc/sys/kernel/random/uuid)" -- \
+  firefox --no-remote --profile "$HOME/snap/firefox/common/youtube-bot" https://www.youtube.com/
 ```
 
-The helper uses SQLite's backup API to include committed WAL updates, then atomically replaces a private snapshot every 20 seconds.
-It never edits the live Firefox database. Install its user service (paths assume `~/telegram-utils-bot`):
+The helper copies Firefox's WAL and database into a private staging directory to work around Firefox's exclusive lock.
+It validates the copy and uses SQLite's backup API to publish an atomic snapshot every 20 seconds.
+Failed refreshes leave the previous snapshot intact; the live Firefox database is never edited. Install its user service (paths assume `~/telegram-utils-bot`):
 
 ```bash
 cd ~/telegram-utils-bot
@@ -186,7 +188,18 @@ Compose mounts `state/youtube-cookies` read-only into the bot. When its `cookies
 yt-dlp reads it as a Firefox profile and does not load or overwrite the old `state/cookies.txt`.
 Without a snapshot, the existing exported-cookie behavior is preserved. Restart the bot after first enabling the snapshot.
 Both the live profile and snapshot contain account credentials: never share, commit, or publish them.
-The service only refreshes cookies; Firefox must remain running separately, including after server restarts.
+The snapshot service only copies cookies. After signing in and closing the graphical Firefox window,
+keep the dedicated browser running headless with:
+
+```bash
+cp scripts/youtube-firefox-headless.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now youtube-firefox-headless.service
+```
+
+Stop `youtube-firefox-headless.service` before reopening the same profile graphically to renew a login.
+User services require a running user session; enable lingering if they must survive logout or start at boot.
+Headless Firefox can maintain the session, but Google may still require an interactive login later.
 
 For YouTube extraction failures, upgrade yt-dlp to the latest nightly before changing clients or runtimes.
 Keep the bgutil server and plugin versions matched; verify `http://127.0.0.1:4416/ping` responds on the host.
