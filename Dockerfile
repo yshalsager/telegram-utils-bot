@@ -40,6 +40,10 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     --mount=type=bind,source=pyproject.toml,target=/code/pyproject.toml \
     uv sync --no-install-project --no-dev
 
+COPY tools/cyberdrop/pyproject.toml tools/cyberdrop/uv.lock /opt/cyberdrop/
+RUN --mount=type=cache,target=/root/.cache/uv \
+    UV_PROJECT_ENVIRONMENT=/opt/cyberdrop/.venv uv sync --project /opt/cyberdrop --no-install-project --no-dev
+
 FROM ${PYTHON_IMAGE}:${PYTHON_VERSION} AS runtime
 
 ARG UID=1000
@@ -84,7 +88,7 @@ RUN groupadd -g ${GID} appuser && useradd -m -u ${UID} -g ${GID} appuser \
     && chown -R appuser:appuser /code/app
 
 WORKDIR /code
-ENV PATH="/code/.venv/bin:$PATH" \
+ENV PATH="/code/.venv/bin:/opt/cyberdrop/.venv/bin:$PATH" \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     UV_LINK_MODE=copy \
@@ -94,6 +98,7 @@ ENV PATH="/code/.venv/bin:$PATH" \
     VIRTUAL_ENV=/code/.venv
 
 COPY --from=builder --chown=appuser:appuser /code/.venv /code/.venv
+COPY --from=builder /opt/cyberdrop/.venv /opt/cyberdrop/.venv
 COPY --chown=appuser:appuser src /code/app/src
 
 RUN mkdir -p /code/app/state \

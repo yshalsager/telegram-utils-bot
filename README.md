@@ -229,6 +229,7 @@ uv run -m src
 - [FFmpeg](https://ffmpeg.org/)
 - [aria2](https://aria2.github.io/)
 - [yt-dlp](https://github.com/yt-dlp/yt-dlp)
+- [Cyberdrop-DL](https://github.com/Cyberdrop-DL/cyberdrop-dl)
 - [orjson](https://github.com/ijl/orjson/)
 - [regex](https://github.com/mrabarnett/mrab-regex)
 - [search-engine-parser](https://github.com/bisohns/search-engine-parser)

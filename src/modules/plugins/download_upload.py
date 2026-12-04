@@ -11,7 +11,7 @@ import regex as re
 from telethon.events import CallbackQuery, NewMessage
 from telethon.tl.custom import Message
 
-from src import DOWNLOADS_DIR, PARENT_DIR
+from src import BOT_ADMINS, DOWNLOADS_DIR, PARENT_DIR
 from src.modules.base import ModuleBase
 from src.modules.plugins.media import (
     ALLOWED_AUDIO_FORMATS,
@@ -20,6 +20,7 @@ from src.modules.plugins.media import (
 )
 from src.modules.plugins.run import stream_shell_output
 from src.utils.command import Command
+from src.utils.cyberdrop import download_with_cyberdrop, extract_cyberdrop_url
 from src.utils.downloads import (
     download_file,
     download_to_temp_file,
@@ -46,6 +47,7 @@ from src.utils.google_drive import (
 from src.utils.i18n import t
 from src.utils.patterns import HTTP_URL_PATTERN, extract_urls
 from src.utils.remote_files import ExternalDownload, RemoteFile, resolve_download_plan
+from src.utils.run import format_pre_block
 from src.utils.telegram import get_reply_message, send_progress_message
 
 MEDIA_UPLOAD_EXTS = {f'.{ext}' for ext in ALLOWED_AUDIO_FORMATS | ALLOWED_VIDEO_FORMATS}
@@ -80,7 +82,7 @@ def has_gdrive_download_input(event: NewMessage.Event, message: Message | None) 
     return bool(re.search(GDRIVE_URL_PATTERN, target.raw_text or ''))
 
 
-async def download_from_url(
+async def download_from_url(  # noqa: PLR0917
     event: NewMessage.Event | CallbackQuery.Event,
     url: str,
     download_dir: Path,
@@ -299,6 +301,32 @@ async def download_from_gdrive(event: NewMessage.Event | CallbackQuery.Event) ->
         )
 
 
+async def download_from_cyberdrop(event: NewMessage.Event | CallbackQuery.Event) -> None:
+    if not event.is_private or event.sender_id not in BOT_ADMINS:
+        return
+    input_text = ''
+    if isinstance(event, NewMessage.Event):
+        parts = (event.message.raw_text or '').split(maxsplit=1)
+        input_text = parts[1] if len(parts) == 2 else ''
+    if not input_text:
+        message = await get_reply_message(event, previous=True)
+        input_text = message.raw_text if message else ''
+    url = extract_cyberdrop_url(input_text)
+    if not url:
+        await event.reply(t('no_valid_url_found'))
+        return
+    progress = await send_progress_message(event, t('starting_file_download'))
+    try:
+        async with download_with_cyberdrop(url) as (files, warning):
+            await progress.edit(t('download_complete_starting_upload'))
+            await upload_output_files(event, files, progress)
+            await progress.edit(
+                f'{t("file_uploaded")}: {len(files)}' + (f'\n{warning}' if warning else '')
+            )
+    except (OSError, ValueError, RuntimeError) as error:
+        await progress.edit(t('an_error_occurred', error=f'\n{format_pre_block(str(error))}'))
+
+
 async def upload_from_url_command(event: NewMessage.Event | CallbackQuery.Event) -> None:
     reply_message = await get_reply_message(event, previous=True)
     message = reply_message or (
@@ -409,6 +437,16 @@ class DownloadUpload(ModuleBase):
             description=t('_gdrive_description'),
             pattern=re.compile(r'^/gdrive(?:\s+(.+))?$'),
             condition=has_gdrive_download_input,
+            is_applicable_for_reply=True,
+        ),
+        'cyberdrop': Command(
+            handler=download_from_cyberdrop,
+            description=t('_cyberdrop_description'),
+            pattern=re.compile(r'^/cyberdrop(?:\s+(.+))?$'),
+            condition=lambda event, message: (
+                is_admin_in_private(event, message)
+                and (has_valid_url(event, None) or has_valid_url(event, message))
+            ),
             is_applicable_for_reply=True,
         ),
         'upload file': Command(
