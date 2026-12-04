@@ -19,6 +19,7 @@ dependencies = [
     "audioop-lts>=0.2.2", # required for pydub on 3.13
     "regex>=2025.11.3",
     "tafrigh[wit]>=1.7.8",
+    "tinyasr>=0.1.0",
     "wikipedia>=1.4.0",
     "yt-dlp[default,curl-cffi]>=2026.11.24.232653.dev0",
     "pymupdf>=1.26.6",
@@ -43,6 +44,7 @@ dev = [
 ]
 
 [tool.uv]
+no-build-package = ["tinyasr"]
 override-dependencies = [
     "pillow>=12.1.1",
 ]

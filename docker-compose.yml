@@ -9,6 +9,7 @@ services:
         GID: ${GID:-1000}
     environment:
       - TZ=Africa/Cairo
+      - XDG_CACHE_HOME=/code/app/state/cache
     env_file:
       - .env
     volumes:

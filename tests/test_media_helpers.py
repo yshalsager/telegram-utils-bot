@@ -570,6 +570,16 @@ class MediaCommandPatternsTest(TestCase):
         match = pattern.match('/transcribe arabi en')
         assert match.group(2, 3) == ('arabi', 'en')
 
+    def test_tinyasr_transcription_pattern_supports_default_arabic(self) -> None:
+        pattern = Media.commands['transcribe'].pattern
+        assert pattern.match('/transcribe tinyasr').group(2, 3) == ('tinyasr', None)
+        assert pattern.match('/transcribe tinyasr ar').group(2, 3) == ('tinyasr', 'ar')
+        for language in ('zh-Hans', 'zh-Hant', 'uz-Latn', 'uz-Cyrl', 'uz-Latin-Russian'):
+            assert pattern.match(f'/transcribe tinyasr {language}').group(2, 3) == (
+                'tinyasr',
+                language,
+            )
+
     def test_existing_media_cut_command_pattern_still_matches(self) -> None:
         match = Media.commands['media cut'].pattern.match(
             '/media cut 00:00:00 00:30:00 00:45:00 01:15:00'

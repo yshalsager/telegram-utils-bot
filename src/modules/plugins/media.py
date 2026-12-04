@@ -47,6 +47,7 @@ from src.utils.telegram import (
     inline_choice_grid,
     send_progress_message,
 )
+from src.utils.tinyasr import transcribe_with_tinyasr
 
 ffprobe_command = 'ffprobe -v quiet -print_format json -show_format -show_streams {input}'
 
@@ -55,7 +56,7 @@ ALLOWED_AUDIO_COMPRESS_BITRATES = [16, 32, 48, 64, 96, 128]
 ALLOWED_AMPLIFY_FACTORS = [1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 2.75, 3.0]
 ALLOWED_VIDEO_COMPRESS_PERCENTAGES = list(range(20, 100, 10))
 ALLOWED_VIDEO_X265_CRF = [18, 20, 22, 24, 26, 28, 30]
-ALLOWED_TRANSCRIBE_METHODS = ['wit', 'whisper', 'cohere', 'google', 'arabi']
+ALLOWED_TRANSCRIBE_METHODS = ['wit', 'whisper', 'cohere', 'google', 'arabi', 'tinyasr']
 SUPPORTED_AUDIO_THUMBNAIL_EXTS = {'.mp3', '.m4a', '.m4b'}
 TELEGRAM_THUMBNAIL_MAX_SIZE = 20_000
 DEFAULT_AUDIO_BITRATE = '96k'
@@ -2260,9 +2261,11 @@ async def transcribe_media(event: NewMessage.Event | CallbackQuery.Event) -> Non
             )
             response.on_done(lambda _: audio_file_path.unlink(missing_ok=True))
             transcription = response.text()
-        elif transcription_method in ('cohere', 'arabi'):
+        elif transcription_method in ('cohere', 'arabi', 'tinyasr'):
             try:
-                if transcription_method == 'arabi':
+                if transcription_method == 'tinyasr':
+                    await transcribe_with_tinyasr(input_file_path, output_dir, language)
+                elif transcription_method == 'arabi':
 
                     async def report_progress(text: str) -> None:
                         with suppress(RPCError):
@@ -2304,7 +2307,7 @@ async def transcribe_media(event: NewMessage.Event | CallbackQuery.Event) -> Non
         if not output_files:
             await status_message.edit(
                 t('no_speech_detected')
-                if transcription_method == 'arabi'
+                if transcription_method in ('arabi', 'tinyasr')
                 else t('failed_to_transcribe')
             )
         else:
@@ -2481,7 +2484,7 @@ class Media(ModuleBase):
             handler=transcribe_media,
             description=t('_transcribe_description'),
             pattern=re.compile(
-                r'^/(transcribe)(?:\s+(wit|whisper|cohere|google|arabi))?(?:\s+(\w{2,3}))?$'
+                r'^/(transcribe)(?:\s+(wit|whisper|cohere|google|arabi|tinyasr))?(?:\s+(\w{2,3}(?:-[A-Za-z]+)*))?$'
             ),
             condition=partial(has_media, any=True),
             is_applicable_for_reply=True,
