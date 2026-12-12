@@ -62,7 +62,7 @@ class PdfCompressionTest(IsolatedAsyncioTestCase):
                         lambda path, size=output_size, **kwargs: path.write_bytes(b'x' * size)
                     )
 
-                    await compress_pdf(SimpleNamespace())
+                    await compress_pdf(SimpleNamespace())  # ty: ignore[invalid-argument-type]
 
                     if output_size < 100:
                         upload.assert_awaited_once()
@@ -94,7 +94,9 @@ class PdfThumbnailTest(IsolatedAsyncioTestCase):
         with TemporaryDirectory() as temp_dir_name:
             pdf_file = Path(temp_dir_name) / 'book.pdf'
             self.make_pdf(pdf_file)
-            event: Any = SimpleNamespace(chat_id=123, client=SimpleNamespace(send_file=AsyncMock()))
+            event: Any = SimpleNamespace(
+                chat_id=123, message=None, client=SimpleNamespace(send_file=AsyncMock())
+            )
             progress_message: Any = SimpleNamespace()
 
             async def send_file(*args: Any, **kwargs: Any) -> None:
