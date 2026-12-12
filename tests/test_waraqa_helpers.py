@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import subprocess
 import sys
@@ -6,10 +7,12 @@ from contextlib import suppress
 from pathlib import Path
 from signal import SIGKILL
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase, TestCase
 from unittest.mock import AsyncMock, patch
 
-from src.utils.waraqa import convert_with_waraqa, select_pages
+from PIL import Image
+from src.utils.waraqa import convert_with_waraqa, main, select_pages
 
 FAKE_WORKER = """
 import json, subprocess, sys, time
@@ -65,6 +68,77 @@ class WaraqaPageSelectionTest(TestCase):
     def test_rejects_out_of_bounds_ranges_before_expansion(self) -> None:
         with self.assertRaises(ValueError):  # noqa: PT027
             select_pages('1-1000000000', 50)
+
+
+class WaraqaImageWorkerTest(TestCase):
+    def run_image(self, root, source, check):
+        output = root / 'output'
+        output.mkdir()
+
+        def convert(input_file, output_dir, **kwargs):
+            with Image.open(input_file) as normalized:
+                assert normalized.mode == 'RGB'
+                check(normalized)
+            assert kwargs['pages'] == [1]
+            return SimpleNamespace(
+                text=output_dir / 'book.txt',
+                docx=output_dir / 'book.docx',
+                epub=output_dir / 'book.epub',
+                searchable_pdf=None,
+            )
+
+        with (
+            patch('sys.argv', ['waraqa', str(source), str(output), '--title=صورة', '--pages', '1']),
+            patch('waraqa.book.convert', side_effect=convert) as converter,
+        ):
+            main()
+            converter.assert_called_once()
+        assert len(json.loads((output / 'outputs.json').read_text())) == 3
+
+    def test_transparent_image_is_composited_on_white(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / 'transparent.png'
+            image = Image.new('RGBA', (2, 1), (0, 0, 0, 0))
+            image.putpixel((1, 0), (0, 0, 0, 255))
+            image.save(source)
+
+            def check(normalized):
+                assert normalized.getpixel((0, 0)) == (255, 255, 255)
+                assert normalized.getpixel((1, 0)) == (0, 0, 0)
+
+            self.run_image(root, source, check)
+
+    def test_photo_exif_orientation_is_applied(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / 'photo.jpg'
+            exif = Image.Exif()
+            exif[274] = 6
+            Image.new('RGB', (20, 30), 'white').save(source, exif=exif)
+
+            def check(normalized):
+                assert normalized.size == (30, 20)
+
+            self.run_image(root, source, check)
+
+    def test_invalid_image_is_rejected_before_conversion(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / 'invalid.png'
+            source.write_bytes(b'not an image')
+            output = root / 'output'
+            output.mkdir()
+            with (
+                patch(
+                    'sys.argv',
+                    ['waraqa', str(source), str(output), '--title=image', '--pages', '1'],
+                ),
+                patch('waraqa.book.convert') as converter,
+                self.assertRaises(OSError),  # noqa: PT027
+            ):
+                main()
+            converter.assert_not_called()
 
 
 class WaraqaWorkerTest(IsolatedAsyncioTestCase):

@@ -99,6 +99,15 @@ def main() -> None:
     parser.add_argument('--title', required=True)
     parser.add_argument('--pages', nargs='+', type=int, required=True)
     args = parser.parse_args()
+    if args.input_file.suffix.lower() != '.pdf':
+        from PIL import Image, ImageOps  # noqa: PLC0415
+
+        with Image.open(args.input_file) as image:
+            pixels = ImageOps.exif_transpose(image).convert('RGBA')
+            background = Image.new('RGBA', pixels.size, 'white')
+            background.alpha_composite(pixels)
+            args.input_file = args.output_dir / 'input.png'
+            background.convert('RGB').save(args.input_file)
     result = convert(
         args.input_file,
         args.output_dir,

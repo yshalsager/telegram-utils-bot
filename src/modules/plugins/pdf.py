@@ -942,13 +942,16 @@ async def waraqa_ocr(event: NewMessage.Event | CallbackQuery.Event) -> None:
                     event,
                     message,
                     progress,
-                    suffix='.pdf',
+                    suffix=message.file.ext or '.jpg',
                     temp_dir=Path(directory),
                 ) as input_file:
-                    with pymupdf.open(input_file) as doc:
-                        if not doc.is_pdf or doc.needs_pass or not doc.page_count:
-                            raise ValueError(t('waraqa_invalid_pdf'))
-                        pages = select_pages(selection, doc.page_count)
+                    if input_file.suffix.lower() == '.pdf':
+                        with pymupdf.open(input_file) as doc:
+                            if not doc.is_pdf or doc.needs_pass or not doc.page_count:
+                                raise ValueError(t('waraqa_invalid_pdf'))
+                            pages = select_pages(selection, doc.page_count)
+                    else:
+                        pages = select_pages(selection, 1)
                     await progress.edit(t('waraqa_starting'))
 
                     async def report(done: int) -> None:
@@ -966,7 +969,7 @@ async def waraqa_ocr(event: NewMessage.Event | CallbackQuery.Event) -> None:
                     for path in files:
                         renamed = path.rename(path.with_name(f'{filename}.waraqa{path.suffix}'))
                         await upload_file_and_cleanup(event, renamed, progress, force_document=True)
-        await progress.edit(t('pdf_ocr_process_completed'))
+        await progress.edit(t('waraqa_completed'))
     except TimeoutError:
         await progress.edit(t('process_timed_out'))
     except (OSError, ValueError, RuntimeError) as error:
@@ -1368,7 +1371,7 @@ class PDF(ModuleBase):
             handler=waraqa_ocr,
             description=t('_waraqa_description'),
             pattern=re.compile(r'^/waraqa(?:\s+([\d,\-\s]+))?$'),
-            condition=has_pdf_file,
+            condition=lambda e, m: has_pdf_file(e, m) or has_photo_or_photo_file(e, m),
             is_applicable_for_reply=True,
         ),
         'screenai ocr': Command(

@@ -7,6 +7,7 @@ from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, Mock, patch
 
 import pymupdf
+from PIL import Image
 from src.modules.plugins.pdf import PDF, waraqa_ocr
 from telethon.events import NewMessage
 
@@ -24,12 +25,16 @@ class WaraqaCommandTest(IsolatedAsyncioTestCase):
                 doc.new_page()
             doc.save(self.input)
         self.progress = SimpleNamespace(edit=AsyncMock())
-        self.message = SimpleNamespace(file=SimpleNamespace(ext='.pdf'))
+        self.message = SimpleNamespace(
+            photo=None, file=SimpleNamespace(ext='.pdf', mime_type='application/pdf')
+        )
+        self.download_options = []
         self.upload = AsyncMock()
         self.convert = AsyncMock(side_effect=self.make_outputs)
 
         @asynccontextmanager
         async def download(*args, **kwargs):
+            self.download_options.append(kwargs)
             yield self.input
 
         for name, value in (
@@ -49,14 +54,15 @@ class WaraqaCommandTest(IsolatedAsyncioTestCase):
     def event(self, selection=''):
         return Mock(
             spec=NewMessage.Event,
-            message=SimpleNamespace(file=None, raw_text=f'/waraqa {selection}'.strip()),
+            message=SimpleNamespace(photo=None, file=None, raw_text=f'/waraqa {selection}'.strip()),
         )
 
     async def make_outputs(self, input_file, output_dir, pages, title, progress):
         output_dir.mkdir()
-        paths = [
-            output_dir / name for name in ('book.txt', 'book.docx', 'book.epub', 'searchable.pdf')
-        ]
+        names = ['book.txt', 'book.docx', 'book.epub']
+        if input_file.suffix == '.pdf':
+            names.append('searchable.pdf')
+        paths = [output_dir / name for name in names]
         for path in paths:
             path.write_text('output')
         await progress(len(pages))
@@ -83,6 +89,40 @@ class WaraqaCommandTest(IsolatedAsyncioTestCase):
         await waraqa_ocr(event)
         assert self.convert.await_args
         assert self.convert.await_args.args[2] == [1, 2, 3]
+
+    async def test_replied_image_file_is_processed_as_one_page(self) -> None:
+        self.input = self.root / 'image.png'
+        Image.new('RGB', (20, 30), 'white').save(self.input)
+        self.message.file = SimpleNamespace(ext='.png', mime_type='image/png')
+        event = self.event()
+        assert PDF.commands['waraqa'].condition(event, self.message)
+        await waraqa_ocr(event)
+        assert self.convert.await_args
+        assert self.convert.await_args.args[2] == [1]
+        assert self.download_options[0]['suffix'] == '.png'
+        assert self.upload.await_count == 3
+        assert not list(self.jobs.iterdir())
+        assert self.input.exists()
+
+    async def test_direct_telegram_photo_is_supported(self) -> None:
+        self.input = self.root / 'photo.jpg'
+        Image.new('RGB', (20, 30), 'white').save(self.input)
+        event = self.event()
+        event.message.photo = object()
+        event.message.file = SimpleNamespace(ext='.jpg', mime_type='image/jpeg')
+        assert PDF.commands['waraqa'].condition(event, None)
+        await waraqa_ocr(event)
+        assert self.convert.await_args
+        assert self.convert.await_args.args[0] == self.input
+        assert self.upload.await_count == 3
+
+    async def test_image_page_selection_is_validated(self) -> None:
+        self.input = self.root / 'image.png'
+        Image.new('RGB', (20, 30), 'white').save(self.input)
+        self.message.file = SimpleNamespace(ext='.png', mime_type='image/png')
+        await waraqa_ocr(self.event('2'))
+        self.convert.assert_not_awaited()
+        assert not list(self.jobs.iterdir())
 
     async def test_long_unicode_filenames_fit_filesystem_limits(self) -> None:
         with patch(
