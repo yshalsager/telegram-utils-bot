@@ -31,6 +31,7 @@ from src.utils.downloads import (
 )
 from src.utils.filters import has_pdf_file, has_photo_or_photo_file
 from src.utils.i18n import t
+from src.utils.run import format_pre_block
 from src.utils.telegram import (
     delete_callback_after,
     edit_or_send_as_file,
@@ -38,6 +39,8 @@ from src.utils.telegram import (
     inline_choice_grid,
     send_progress_message,
 )
+from src.utils.waraqa import convert_with_waraqa, select_pages
+from src.utils.waraqa import job_slot as waraqa_job_slot
 
 PDF_SAVE_KWARGS = {
     'garbage': 4,
@@ -921,6 +924,55 @@ async def ocrmypdf(event: NewMessage.Event | CallbackQuery.Event) -> None:
     await progress_message.edit(t('pdf_ocr_process_completed'))
 
 
+async def waraqa_ocr(event: NewMessage.Event | CallbackQuery.Event) -> None:
+    message = (
+        event.message
+        if isinstance(event, NewMessage.Event) and event.message.file
+        else await get_reply_message(event, previous=True)
+    )
+    selection = ''
+    if isinstance(event, NewMessage.Event):
+        parts = (event.message.raw_text or '').split(maxsplit=1)
+        selection = parts[1] if len(parts) == 2 else ''
+    progress = await send_progress_message(event, t('starting_process'))
+    try:
+        async with waraqa_job_slot:
+            with TemporaryDirectory(dir=TMP_DIR, prefix='waraqa-') as directory:
+                async with download_to_temp_file(
+                    event,
+                    message,
+                    progress,
+                    suffix='.pdf',
+                    temp_dir=Path(directory),
+                ) as input_file:
+                    with pymupdf.open(input_file) as doc:
+                        if not doc.is_pdf or doc.needs_pass or not doc.page_count:
+                            raise ValueError(t('waraqa_invalid_pdf'))
+                        pages = select_pages(selection, doc.page_count)
+                    await progress.edit(t('waraqa_starting'))
+
+                    async def report(done: int) -> None:
+                        await progress.edit(t('waraqa_progress', done=done, total=len(pages)))
+
+                    title = safe_file_name(get_download_name(message).stem, 'book')
+                    filename = title.encode()[:200].decode(errors='ignore')
+                    files = await convert_with_waraqa(
+                        input_file,
+                        Path(directory) / 'output',
+                        pages,
+                        title,
+                        report,
+                    )
+                    for path in files:
+                        renamed = path.rename(path.with_name(f'{filename}.waraqa{path.suffix}'))
+                        await upload_file_and_cleanup(event, renamed, progress, force_document=True)
+        await progress.edit(t('pdf_ocr_process_completed'))
+    except TimeoutError:
+        await progress.edit(t('process_timed_out'))
+    except (OSError, ValueError, RuntimeError) as error:
+        await progress.edit(t('an_error_occurred', error=f'\n{format_pre_block(str(error))}'))
+
+
 async def screenai_ocr(event: NewMessage.Event | CallbackQuery.Event) -> None:
     reply_message = (
         event.message
@@ -1309,6 +1361,13 @@ class PDF(ModuleBase):
             handler=ocrmypdf,
             description=t('_pdf_ocr_description'),
             pattern=re.compile(r'^/(pdf)\s+(ocr)\s+?([\w+]{3,})?$'),
+            condition=has_pdf_file,
+            is_applicable_for_reply=True,
+        ),
+        'waraqa': Command(
+            handler=waraqa_ocr,
+            description=t('_waraqa_description'),
+            pattern=re.compile(r'^/waraqa(?:\s+([\d,\-\s]+))?$'),
             condition=has_pdf_file,
             is_applicable_for_reply=True,
         ),

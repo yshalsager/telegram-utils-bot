@@ -20,6 +20,7 @@ dependencies = [
     "regex>=2025.11.3",
     "tafrigh[wit]>=1.7.8",
     "tinyasr>=0.1.0",
+    "waraqa==0.1.0",
     "wikipedia>=1.4.0",
     "yt-dlp[default,curl-cffi]>=2026.12.6",
     "pymupdf>=1.26.6",
