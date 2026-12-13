@@ -2380,6 +2380,20 @@ wheels = [
 ]
 
 [[package]]
+name = "sumoocr"
+version = "1.0.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy" },
+    { name = "onnxruntime" },
+    { name = "opencv-python-headless" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/6b/b0/9090ab0743e61de00329ee4b4df98afecef3d8a1640dd7d280d8b97032b6/sumoocr-1.0.0.tar.gz", hash = "sha256:6adb32547105b87cf60ca417e894196ec6d5d1d72c88dc8cbc65a53434212e0c", size = 1639454, upload-time = "2026-12-02T13:26:38.699Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/bd/02/5aa70f1a51cbf6032f79ce943eeb56540f711df1c8d7956af991b9b6c85b/sumoocr-1.0.0-py3-none-any.whl", hash = "sha256:aba23512eeda824f36d63aafc077cc2d8e9bcbc08aea227f486ddabf56e7ace8", size = 1444957, upload-time = "2026-12-02T13:26:36.879Z" },
+]
+
+[[package]]
 name = "tabulate"
 version = "0.10.0"
 source = { registry = "https://pypi.org/simple" }
@@ -2454,6 +2468,7 @@ dependencies = [
     { name = "pydub" },
     { name = "pymupdf" },
     { name = "regex" },
+    { name = "sumoocr" },
     { name = "tafrigh", extra = ["wit"] },
     { name = "tahweel" },
     { name = "telethon" },
@@ -2492,6 +2507,7 @@ requires-dist = [
     { name = "pydub", specifier = ">=0.25.1" },
     { name = "pymupdf", specifier = ">=1.26.6" },
     { name = "regex", specifier = ">=2025.11.3" },
+    { name = "sumoocr", specifier = "==1.0.0" },
     { name = "tafrigh", extras = ["wit"], specifier = ">=1.7.8" },
     { name = "tahweel", specifier = ">=0.2.0" },
     { name = "telethon", specifier = ">=1.44.0" },

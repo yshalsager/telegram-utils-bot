@@ -238,6 +238,7 @@ uv run -m src
 - [tafrigh](https://github.com/ieasybooks/tafrigh)
 - [TinyASR](https://github.com/yshalsager/tinyasr-python)
 - [Waraqa](https://github.com/ieasybooks/waraqa)
+- [SumoOCR tiny](https://github.com/docsumo/sumoOCR-tiny)
 - [tahweel](https://github.com/ieasybooks/tahweel)
 - [Plate](https://github.com/delivrance/plate)
 

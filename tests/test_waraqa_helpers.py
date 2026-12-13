@@ -12,7 +12,8 @@ from unittest import IsolatedAsyncioTestCase, TestCase
 from unittest.mock import AsyncMock, patch
 
 from PIL import Image
-from src.utils.waraqa import convert_with_waraqa, main, select_pages
+from src.utils.pdf import select_pages
+from src.utils.waraqa import convert_with_waraqa, main
 
 FAKE_WORKER = """
 import json, subprocess, sys, time

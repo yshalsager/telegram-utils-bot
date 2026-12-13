@@ -4,8 +4,9 @@ from functools import cache
 from io import BytesIO
 from os import getenv
 from pathlib import Path
-from shlex import quote
+from shlex import join, quote
 from shutil import rmtree
+from sys import executable
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from typing import Any, ClassVar
 from uuid import uuid4
@@ -18,7 +19,7 @@ from locro import ScreenAI
 from telethon.events import CallbackQuery, NewMessage, StopPropagation
 from telethon.tl.custom import Message
 
-from src import TMP_DIR
+from src import PARENT_DIR, TMP_DIR
 from src.modules.base import ModuleBase
 from src.modules.plugins.run import stream_shell_output
 from src.utils.command import Command
@@ -31,7 +32,8 @@ from src.utils.downloads import (
 )
 from src.utils.filters import has_pdf_file, has_photo_or_photo_file
 from src.utils.i18n import t
-from src.utils.run import format_pre_block
+from src.utils.pdf import select_pages
+from src.utils.run import format_pre_block, run_command
 from src.utils.telegram import (
     delete_callback_after,
     edit_or_send_as_file,
@@ -39,7 +41,7 @@ from src.utils.telegram import (
     inline_choice_grid,
     send_progress_message,
 )
-from src.utils.waraqa import convert_with_waraqa, select_pages
+from src.utils.waraqa import convert_with_waraqa
 from src.utils.waraqa import job_slot as waraqa_job_slot
 
 PDF_SAVE_KWARGS = {
@@ -60,6 +62,7 @@ PDF_PAGE_SIZES = {
 PDF_FONT_ZIP_THRESHOLD = 5
 SCREENAI_OCR_PATTERN = re.compile(r'^/(screenai)\s+(ocr)(?:\s+([\d,\-\s]+))?$')
 screenai_lock = Lock()
+sumoocr_lock = Lock()
 
 PDF_PERMISSION_FLAGS = [
     ('pdf_permission_print', 4),
@@ -976,6 +979,55 @@ async def waraqa_ocr(event: NewMessage.Event | CallbackQuery.Event) -> None:
         await progress.edit(t('an_error_occurred', error=f'\n{format_pre_block(str(error))}'))
 
 
+async def sumoocr_ocr(event: NewMessage.Event | CallbackQuery.Event) -> None:
+    message = (
+        event.message
+        if isinstance(event, NewMessage.Event) and event.message.file
+        else await get_reply_message(event, previous=True)
+    )
+    if not message or not message.file:
+        await event.reply(t('sumoocr_input_required'))
+        return
+    selection = ''
+    if isinstance(event, NewMessage.Event):
+        parts = (event.message.raw_text or '').split(maxsplit=1)
+        selection = parts[1] if len(parts) == 2 else ''
+    progress = await send_progress_message(event, t('starting_process'))
+    try:
+        async with sumoocr_lock:
+            with TemporaryDirectory(dir=TMP_DIR, prefix='sumoocr-') as directory:
+                root = Path(directory)
+                title = safe_file_name(get_download_name(message).stem, 'document')
+                output = root / f'{title.encode()[:200].decode(errors="ignore")}.sumoocr.txt'
+                async with download_to_temp_file(event, message, progress, temp_dir=root) as source:
+                    await progress.edit(t('sumoocr_processing'))
+                    result, code = await run_command(
+                        join(
+                            [
+                                executable,
+                                '-m',
+                                'src.utils.sumoocr',
+                                str(source),
+                                str(output),
+                                f'--selection={selection}',
+                            ]
+                        ),
+                        timeout=3600,
+                        cwd=PARENT_DIR,
+                    )
+                if code:
+                    raise RuntimeError(result or t('sumoocr_failed'))
+                if not output.stat().st_size:
+                    await progress.edit(t('sumoocr_no_text'))
+                    return
+                await upload_file_and_cleanup(event, output, progress, force_document=True)
+        await progress.edit(t('process_completed'))
+    except (OSError, ValueError, RuntimeError) as error:
+        await progress.edit(
+            t('an_error_occurred', error=f'\n{format_pre_block(str(error), tail=True)}')
+        )
+
+
 async def screenai_ocr(event: NewMessage.Event | CallbackQuery.Event) -> None:
     reply_message = (
         event.message
@@ -1371,6 +1423,13 @@ class PDF(ModuleBase):
             handler=waraqa_ocr,
             description=t('_waraqa_description'),
             pattern=re.compile(r'^/waraqa(?:\s+([\d,\-\s]+))?$'),
+            condition=lambda e, m: has_pdf_file(e, m) or has_photo_or_photo_file(e, m),
+            is_applicable_for_reply=True,
+        ),
+        'sumoocr': Command(
+            handler=sumoocr_ocr,
+            description=t('_sumoocr_description'),
+            pattern=re.compile(r'^/sumoocr(?:\s+([\d,\-\s]+))?$'),
             condition=lambda e, m: has_pdf_file(e, m) or has_photo_or_photo_file(e, m),
             is_applicable_for_reply=True,
         ),
