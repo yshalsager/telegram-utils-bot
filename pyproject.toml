@@ -28,6 +28,7 @@ dependencies = [
     "tahweel>=0.2.0",
     "ocrmypdf>=16.12.0",
     "img2pdf>=0.6.3",
+    "pikepdf>=10.12.0",
     "plate>=1.0.1",
     "llm>=0.32",
     "llm-gemini>=0.37",

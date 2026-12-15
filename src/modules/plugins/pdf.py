@@ -33,6 +33,7 @@ from src.utils.downloads import (
 from src.utils.filters import has_pdf_file, has_photo_or_photo_file
 from src.utils.i18n import t
 from src.utils.pdf import select_pages
+from src.utils.pdf_jbig2 import JBIG2_DPI
 from src.utils.run import format_pre_block, run_command
 from src.utils.telegram import (
     delete_callback_after,
@@ -1117,11 +1118,10 @@ async def compress_pdf(event: NewMessage.Event | CallbackQuery.Event) -> None:  
     option: str
     if isinstance(event, CallbackQuery.Event):
         data = event.data.decode('utf-8')
-        if data.startswith('m|pdf_compress|gs|'):
-            method = 'gs'
-            option = data.split('|')[-1]
+        if data.startswith(('m|pdf_compress|gs|', 'm|pdf_compress|jbig2|')):
+            _, _, method, option = data.split('|', 3)
             delete_message_after_process = True
-        elif data.startswith('m|pdf_compress|') and not data.startswith('m|pdf_compress|gs'):
+        elif data in ('m|pdf_compress|pymupdf', 'm|pdf_compress|ocrmypdf', 'm|pdf_compress|g4'):
             method = data.split('|')[-1]
             option = ''
             delete_message_after_process = True
@@ -1135,6 +1135,7 @@ async def compress_pdf(event: NewMessage.Event | CallbackQuery.Event) -> None:  
                     (f'PyMuPDF ({t("pdf_compression_original")})', 'm|pdf_compress|pymupdf'),
                     ('OCRmyPDF', 'm|pdf_compress|ocrmypdf'),
                     (t('pdf_compression_g4'), 'm|pdf_compress|g4'),
+                    (t('pdf_compression_jbig2'), 'm|pdf_compress|jbig2'),
                 ],
                 cols=2,
                 cast=str,
@@ -1159,12 +1160,30 @@ async def compress_pdf(event: NewMessage.Event | CallbackQuery.Event) -> None:  
                 if _option is None:
                     return
                 option = _option
+            elif method == 'jbig2':
+                _option = await inline_choice_grid(
+                    event,
+                    prefix='m|pdf_compress|jbig2|',
+                    prompt_text=t('choose_jbig2_compression'),
+                    pairs=[
+                        (t(f'pdf_compression_jbig2_{dpi}'), f'm|pdf_compress|jbig2|{dpi}')
+                        for dpi in JBIG2_DPI
+                    ],
+                    cols=1,
+                    cast=str,
+                )
+                if _option is None:
+                    return
+                option = _option
             else:
                 option = ''
             delete_message_after_process = True
     else:
         method = 'pymupdf'
         option = ''
+
+    if method == 'jbig2' and option not in tuple(map(str, JBIG2_DPI)):
+        return
 
     reply_message = await get_reply_message(event, previous=True)
     status_message = await send_progress_message(event, t('starting_process'))
@@ -1201,6 +1220,16 @@ async def compress_pdf(event: NewMessage.Event | CallbackQuery.Event) -> None:  
                         f'gs -sDEVICE=tiffg4 -r200 -dMaxStripSize=0 -dNOPAUSE -dQUIET -dBATCH '
                         f'-sOutputFile={tiff} {source} && img2pdf {tiff} -o {destination}'
                     )
+                elif method == 'jbig2':
+                    args = [
+                        executable,
+                        '-m',
+                        'src.utils.pdf_jbig2',
+                        str(temp_file_path),
+                        str(partial),
+                        option,
+                    ]
+                    command = f'cd {quote(str(PARENT_DIR))} && {join(args)}'
                 else:  # ocrmypdf
                     command = (
                         f'ocrmypdf --skip-text --output-type pdf --clean --tesseract-timeout 0 --optimize 3 '
