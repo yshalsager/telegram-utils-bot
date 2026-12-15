@@ -48,7 +48,7 @@ PDF_SAVE_KWARGS = {
     'garbage': 4,
     'deflate': True,
     'deflate_images': True,
-    'deflate_fonts': False,
+    'deflate_fonts': True,
     'use_objstms': True,
 }
 PDF_PAGE_SIZES = {
@@ -1134,8 +1134,9 @@ async def compress_pdf(event: NewMessage.Event | CallbackQuery.Event) -> None:  
                     ('Ghostscript', 'm|pdf_compress|gs'),
                     (f'PyMuPDF ({t("pdf_compression_original")})', 'm|pdf_compress|pymupdf'),
                     ('OCRmyPDF', 'm|pdf_compress|ocrmypdf'),
+                    (t('pdf_compression_g4'), 'm|pdf_compress|g4'),
                 ],
-                cols=3,
+                cols=2,
                 cast=str,
             )
             if _method is None:
@@ -1169,47 +1170,59 @@ async def compress_pdf(event: NewMessage.Event | CallbackQuery.Event) -> None:  
     status_message = await send_progress_message(event, t('starting_process'))
     progress_message = await send_progress_message(event, t('compressing_pdf'))
 
-    async with download_to_temp_file(
-        event,
-        reply_message,
-        progress_message,
-        suffix='.pdf',
-    ) as temp_file_path:
-        output_file = temp_file_path.with_name(
-            f'{Path(reply_message.file.name).stem}_compressed.pdf'
-        )
-
-        if method == 'gs':
-            command = (
-                f'gs -sDEVICE=pdfwrite -dCompatibilityLevel=1.7 -dPDFSETTINGS=/{option} -dNOPAUSE '
-                f'-dQUIET -dBATCH -sOutputFile={quote(str(output_file))} {quote(str(temp_file_path))}'
+    with TemporaryDirectory(dir=TMP_DIR) as directory:
+        work_dir = Path(directory).absolute()
+        async with download_to_temp_file(
+            event,
+            reply_message,
+            progress_message,
+            suffix='.pdf',
+            temp_dir=work_dir,
+        ) as temp_file_path:
+            output_file = (
+                work_dir / f'{Path(reply_message.file.name or "document").stem}_compressed.pdf'
             )
-            await stream_shell_output(event, command, status_message, progress_message)
-        elif method == 'pymupdf':
-            with pymupdf.open(temp_file_path) as doc:
-                doc.save(output_file, **PDF_SAVE_KWARGS)
-        else:  # ocrmypdf
-            command = (
-                f'ocrmypdf --skip-text --output-type pdf --clean --tesseract-timeout 0 '
-                f'{quote(str(temp_file_path))} {quote(str(output_file))}'
-            )
-            await stream_shell_output(event, command, status_message, progress_message)
 
-        if not output_file.exists() or not output_file.stat().st_size:
-            await status_message.edit(
-                t('process_failed_for_file', file_name=reply_message.file.name)
-            )
-            return
+            partial = work_dir / 'result.partial.pdf'
+            source = quote(str(temp_file_path))
+            destination = quote(str(partial))
+            if method == 'pymupdf':
+                with pymupdf.open(temp_file_path) as doc:
+                    doc.save(output_file, **PDF_SAVE_KWARGS)
+            else:
+                if method == 'gs':
+                    command = (
+                        f'gs -sDEVICE=pdfwrite -dCompatibilityLevel=1.7 {quote(f"-dPDFSETTINGS=/{option}")} '
+                        f'-dNOPAUSE -dQUIET -dBATCH -sOutputFile={destination} {source}'
+                    )
+                elif method == 'g4':
+                    tiff = quote(str(work_dir / 'pages.tif'))
+                    command = (
+                        f'gs -sDEVICE=tiffg4 -r200 -dMaxStripSize=0 -dNOPAUSE -dQUIET -dBATCH '
+                        f'-sOutputFile={tiff} {source} && img2pdf {tiff} -o {destination}'
+                    )
+                else:  # ocrmypdf
+                    command = (
+                        f'ocrmypdf --skip-text --output-type pdf --clean --tesseract-timeout 0 --optimize 3 '
+                        f'{source} {destination}'
+                    )
+                command += f' && mv {destination} {quote(str(output_file))}'
+                await stream_shell_output(event, command, status_message, progress_message)
 
-        input_size = temp_file_path.stat().st_size
-        output_size = output_file.stat().st_size
-        if output_size >= input_size:
-            output_file.unlink()
-            await progress_message.edit(t('pdf_not_reduced'))
-        else:
-            compression_ratio = (1 - output_size / input_size) * 100
-            await upload_file_and_cleanup(event, output_file, progress_message)
-            await progress_message.edit(f'{t("compression")}: {compression_ratio:.2f}%\n')
+            if not output_file.exists() or not output_file.stat().st_size:
+                await status_message.edit(
+                    t('process_failed_for_file', file_name=reply_message.file.name)
+                )
+                return
+
+            input_size = temp_file_path.stat().st_size
+            output_size = output_file.stat().st_size
+            if output_size >= input_size:
+                await progress_message.edit(t('pdf_not_reduced'))
+            else:
+                compression_ratio = (1 - output_size / input_size) * 100
+                await upload_file_and_cleanup(event, output_file, progress_message)
+                await progress_message.edit(f'{t("compression")}: {compression_ratio:.2f}%\n')
 
     if delete_message_after_process:
         await status_message.delete()
@@ -1233,22 +1246,14 @@ async def pdf_bw(event: NewMessage.Event | CallbackQuery.Event) -> None:
         ) as temp_file_path:
             input_file = temp_file_path.absolute()
             output_file = output_dir / f'{Path(reply_message.file.name).stem}_bw.pdf'
-            assembly_code = f"""import sys
-import pymupdf
-
-with pymupdf.open() as doc:
-    for file_name in sys.argv[2:]:
-        pix = pymupdf.Pixmap(file_name)
-        page = doc.new_page(width=pix.width * 72 / 300, height=pix.height * 72 / 300)
-        page.insert_image(page.rect, stream=pix.tobytes('png'))
-    doc.save(sys.argv[1], **{PDF_SAVE_KWARGS!r})
-"""
+            partial = quote(str(work_dir / 'result.partial.pdf'))
             command = (
                 f'pdftoppm -r 300 -gray "{input_file}" "{work_dir / "page"}" '
                 f'&& for f in "{work_dir}"/page-*.pgm; do '
                 'n=${f##*/}; n=${n%.pgm}; n=${n#page-}; '
                 f'unpaper --dpi 300 --type pbm --black-threshold 0.33 --white-threshold 0.9 "$f" "{work_dir}/cleaned-$n.pbm" >/dev/null || exit; '
-                f'done && python -c {quote(assembly_code)} {quote(str(output_file))} "{work_dir}"/cleaned-*.pbm'
+                f'done && img2pdf --imgsize 300dpi -o {partial} "{work_dir}"/cleaned-*.pbm '
+                f'&& mv {partial} {quote(str(output_file))}'
             )
             await stream_shell_output(event, command, status_message, progress_message)
 

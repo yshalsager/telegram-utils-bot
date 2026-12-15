@@ -1,9 +1,10 @@
 from pathlib import Path
+from shutil import which
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from typing import Any
-from unittest import IsolatedAsyncioTestCase, TestCase
-from unittest.mock import AsyncMock, patch
+from unittest import IsolatedAsyncioTestCase, TestCase, skipUnless
+from unittest.mock import AsyncMock, Mock, patch
 
 import pymupdf
 from src.modules.plugins.pdf import (
@@ -15,6 +16,7 @@ from src.modules.plugins.pdf import (
     format_pdf_info,
     normalize_pdf_page_size,
     parse_page_numbers,
+    pdf_bw,
     remaining_pdf_pages,
     save_repaired_pdf,
     save_reversed_pdf,
@@ -22,6 +24,8 @@ from src.modules.plugins.pdf import (
     save_selected_pdf_pages,
 )
 from src.utils.downloads import PDF_THUMBNAIL_MAX_SIZE, prepare_pdf_thumbnail, upload_file
+from src.utils.run import run_subprocess_shell
+from telethon.events import CallbackQuery
 
 
 class PdfPageParsingTest(TestCase):
@@ -41,7 +45,6 @@ class PdfCompressionTest(IsolatedAsyncioTestCase):
             with self.subTest(output_size=output_size), TemporaryDirectory() as temp_dir:
                 input_file = Path(temp_dir) / 'input.pdf'
                 input_file.write_bytes(b'x' * 100)
-                output_file = input_file.with_name('book_compressed.pdf')
                 reply = SimpleNamespace(file=SimpleNamespace(name='book.pdf', size=200))
                 progress = AsyncMock()
                 with (
@@ -52,6 +55,7 @@ class PdfCompressionTest(IsolatedAsyncioTestCase):
                         'src.modules.plugins.pdf.send_progress_message',
                         AsyncMock(return_value=progress),
                     ),
+                    patch('src.modules.plugins.pdf.TMP_DIR', Path(temp_dir)),
                     patch('src.modules.plugins.pdf.download_to_temp_file') as download,
                     patch('src.modules.plugins.pdf.pymupdf.open') as open_pdf,
                     patch('src.modules.plugins.pdf.upload_file_and_cleanup', AsyncMock()) as upload,
@@ -64,14 +68,72 @@ class PdfCompressionTest(IsolatedAsyncioTestCase):
 
                     await compress_pdf(SimpleNamespace())  # ty: ignore[invalid-argument-type]
 
+                    args, kwargs = open_pdf.return_value.__enter__.return_value.save.call_args
+                    assert kwargs['deflate_fonts'] is True
+                    assert args[0].name == 'book_compressed.pdf'
+                    assert not args[0].exists()
                     if output_size < 100:
                         upload.assert_awaited_once()
                         progress.edit.assert_awaited_once_with('compression: 40.00%\n')
                     else:
                         upload.assert_not_awaited()
                         progress.edit.assert_awaited_once_with('pdf_not_reduced')
-                        assert not output_file.exists()
                     assert input_file.stat().st_size == 100
+
+    @skipUnless(
+        all(which(tool) for tool in ('gs', 'img2pdf', 'pdftoppm', 'unpaper')), 'requires PDF tools'
+    )
+    async def test_group4_modes_keep_both_pages_and_their_sizes(self) -> None:
+        sizes = [(288, 432), (432, 288)]
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            input_file = root / 'input file.pdf'
+            with pymupdf.open() as pdf:
+                for width, height in sizes:
+                    page = pdf.new_page(width=width, height=height)
+                    for y in range(72, 220, 19):
+                        page.insert_text((50, y), 'Group 4 compression test', fontsize=15)
+                pdf.save(input_file)
+            # Make the input larger than the expected G4 result without changing its pages.
+            with input_file.open('ab') as source:
+                source.write(b'\n%' + b'x' * 65536 + b'\n%%EOF\n')
+
+            async def stream(event, command, status, progress):
+                result = ('', None)
+                async for update in run_subprocess_shell(command, timeout=30, cwd=root):
+                    result = update
+                assert result[1] == 0, result[0]
+
+            async def upload(event, output, progress):
+                with pymupdf.open(output) as pdf:
+                    assert pdf.page_count == 2
+                    for page, (width, height) in zip(pdf, sizes, strict=True):
+                        assert abs(page.rect.width - width) < 0.4
+                        assert abs(page.rect.height - height) < 0.4
+                        xref = page.get_images()[0][0]
+                        assert '/CCITTFaxDecode' in pdf.xref_get_key(xref, 'Filter')[1]
+                        assert pdf.xref_get_key(xref, 'BitsPerComponent')[1] == '1'
+
+            event = Mock(spec=CallbackQuery.Event, data=b'm|pdf_compress|g4')
+            with (
+                patch('src.modules.plugins.pdf.TMP_DIR', root),
+                patch(
+                    'src.modules.plugins.pdf.get_reply_message',
+                    return_value=SimpleNamespace(file=SimpleNamespace(name="book's pages.pdf")),
+                ),
+                patch('src.modules.plugins.pdf.send_progress_message', return_value=AsyncMock()),
+                patch('src.modules.plugins.pdf.download_to_temp_file') as download,
+                patch('src.modules.plugins.pdf.stream_shell_output', side_effect=stream),
+                patch(
+                    'src.modules.plugins.pdf.upload_file_and_cleanup', side_effect=upload
+                ) as sent,
+                patch('src.modules.plugins.pdf.delete_callback_after'),
+            ):
+                download.return_value.__aenter__.return_value = input_file
+                await compress_pdf(event)
+                await pdf_bw(event)
+                assert sent.await_count == 2
+            assert list(root.iterdir()) == [input_file]
 
 
 class PdfThumbnailTest(IsolatedAsyncioTestCase):

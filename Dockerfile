@@ -44,6 +44,20 @@ COPY tools/cyberdrop/pyproject.toml tools/cyberdrop/uv.lock /opt/cyberdrop/
 RUN --mount=type=cache,target=/root/.cache/uv \
     UV_PROJECT_ENVIRONMENT=/opt/cyberdrop/.venv uv sync --project /opt/cyberdrop --no-install-project --no-dev
 
+FROM ${PYTHON_IMAGE}:${PYTHON_VERSION} AS jbig2enc
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    apt-get update && apt-get install -y --no-install-recommends \
+    build-essential cmake libleptonica-dev pkg-config
+
+ADD --checksum=sha256:2914e156b203c63d157d368be3d17f6c35ef7a460ce48101347b6e31fcfc9b61 \
+    https://codeload.github.com/agl/jbig2enc/tar.gz/309b2d55c7dfdcf0ab6afccb6d88834afc0bf2c0 /tmp/jbig2enc.tar.gz
+RUN mkdir /tmp/jbig2enc \
+    && tar -xzf /tmp/jbig2enc.tar.gz -C /tmp/jbig2enc --strip-components=1 \
+    && cmake -S /tmp/jbig2enc -B /tmp/jbig2enc/build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
+    && cmake --build /tmp/jbig2enc/build --target jbig2 --parallel 2 \
+    && /tmp/jbig2enc/build/jbig2 --version
+
 FROM ${PYTHON_IMAGE}:${PYTHON_VERSION} AS runtime
 
 ARG UID=1000
@@ -69,10 +83,12 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     findutils \
     ghostscript \
     jq \
+    liblept5 \
     libportaudio2 \
     mime-support \
     p7zip-full \
     p7zip-rar \
+    pngquant \
     unpaper \
     poppler-utils \
     tesseract-ocr \
@@ -82,6 +98,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
 COPY --from=uv /uv /usr/local/bin/uv
 
 COPY --from=deno /deno /usr/local/bin/deno
+COPY --from=jbig2enc /tmp/jbig2enc/build/jbig2 /usr/local/bin/jbig2
 
 RUN groupadd -g ${GID} appuser && useradd -m -u ${UID} -g ${GID} appuser \
     && mkdir -p /code/app \
