@@ -81,15 +81,13 @@ class ReplyPromptManager:
             await event.reply(prompt.invalid_reply_text)
             return True
 
+        self._pop((event.chat_id, reply_to))
         original_message = (
             await event.client.get_messages(event.chat_id, ids=prompt.media_message_id)
             if prompt.media_message_id
             else None
         )
-        try:
-            await prompt.handler(event, original_message, match)
-        finally:
-            self._pop((event.chat_id, reply_to))
+        await prompt.handler(event, original_message, match)
         return True
 
 

@@ -1,10 +1,19 @@
-from asyncio import get_running_loop, run_coroutine_threadsafe, sleep
+from asyncio import (
+    CancelledError,
+    create_task,
+    get_running_loop,
+    run_coroutine_threadsafe,
+    shield,
+    sleep,
+)
 from contextlib import suppress
 from functools import partial
 from os import getenv
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from time import monotonic
 from typing import Any, ClassVar
+from urllib.parse import urlsplit
 
 import orjson
 import regex as re
@@ -27,6 +36,7 @@ from src.utils.i18n import t
 from src.utils.json_processing import json_options, process_dict
 from src.utils.patterns import HTTP_URL_PATTERN, YOUTUBE_URL_PATTERN
 from src.utils.progress import progress_callback
+from src.utils.run import format_pre_block
 from src.utils.subtitles import convert_subtitles
 from src.utils.telegram import (
     delete_callback_after,
@@ -78,12 +88,14 @@ if ytdlp_proxy:
 
 if use_aria2:
     params['external_downloader'] = 'aria2c'
-    params['external_downloader_args'] = [
-        '--min-split-size=1M',
-        '--max-connection-per-server=16',
-        '--max-concurrent-downloads=16',
-        '--split=16',
-    ]
+    params['external_downloader_args'] = {
+        'aria2c': [
+            '--min-split-size=1M',
+            '--max-connection-per-server=16',
+            '--max-concurrent-downloads=16',
+            '--split=16',
+        ],
+    }
 
 if netrc_file.exists():
     params['usenetrc'] = True
@@ -178,6 +190,30 @@ def parse_playlist_items_arg(text: str) -> str | None:
     if playlist_items:
         tuple(PlaylistEntries.parse_playlist_items(playlist_items))
     return playlist_items
+
+
+PLAYLIST_LINK = re.compile(
+    r'https?://(?:(?:www\.|m\.)?youtube\.com|youtu\.be)/[^\s]*[?&]list=[\w-]+[^\s]*', re.I
+)
+PLAYLIST_SELECTION = re.compile(
+    r'^\s*\d{1,6}(?:\s*[-–]\s*\d{1,6})?(?:\s*[,،]\s*\d{1,6}(?:\s*[-–]\s*\d{1,6})?)*\s*$'
+)
+MAX_PLAYLIST_SELECTION = 30
+
+
+def selected_playlist_positions(text: str) -> list[int]:
+    if not PLAYLIST_SELECTION.fullmatch(text):
+        raise ValueError('Invalid playlist selection')
+    positions: set[int] = set()
+    for item in re.split(r'[,،]', text):
+        first, *last = map(int, re.split(r'[-–]', item))
+        end = last[0] if last else first
+        if not 1 <= first <= end or end - first >= MAX_PLAYLIST_SELECTION:
+            raise ValueError('Invalid playlist range')
+        positions.update(range(first, end + 1))
+        if len(positions) > MAX_PLAYLIST_SELECTION:
+            raise ValueError('Too many playlist items')
+    return sorted(positions)
 
 
 def should_ignore_playlist_entry_errors(link: str, playlist_items: str | None = None) -> bool:
@@ -400,92 +436,144 @@ def pick_thumb(dir_path: Path, pattern: str) -> tuple[Path | None, set[Path]]:
     return thumb_path, {thumb_path} if thumb_path else set()
 
 
-async def download_video_segment(event: NewMessage.Event) -> None:
-    progress_message = await send_progress_message(event, t('starting_download'))
-    message = event.message
-    match = re.search(
-        rf'^/ytclip\s+(?P<url>{HTTP_URL_PATTERN})\s+(?P<start>\d{{2}}:\d{{2}}:\d{{2}})\s+(?P<end>\d{{2}}:\d{{2}}:\d{{2}})$',
-        message.raw_text,
-    )
-    if not match:
-        await progress_message.edit(t('invalid_ytclip_command'))
+CLIP_RANGE = re.compile(r'^\s*(\d{1,3}(?::\d{2}){1,2})\s*[-–]\s*(\d{1,3}(?::\d{2}){1,2})\s*$')
+
+
+def normalize_clip_timestamp(text: str) -> str:
+    parts = [int(part) for part in text.split(':')]
+    hours, minutes, seconds = [0, *parts] if len(parts) == 2 else parts
+    if seconds >= 60 or (len(parts) == 3 and minutes >= 60):
+        raise ValueError('Invalid timestamp')
+    return f'{hours + minutes // 60:02d}:{minutes % 60:02d}:{seconds:02d}'
+
+
+async def request_segment(event: NewMessage.Event | CallbackQuery.Event, *, audio: bool) -> None:
+    command = 'ytaudio' if audio else 'ytclip'
+    download = download_audio_segment if audio else download_video_segment
+    if isinstance(event, CallbackQuery.Event):
+
+        async def on_range(reply: NewMessage.Event, source: Message | None, match: Any) -> None:
+            link = extract_link(source.raw_text or '') if source else None
+            if not link:
+                await reply.reply(t('no_valid_url_found'))
+                return
+            if PLAYLIST_LINK.fullmatch(link) and urlsplit(link).path.rstrip('/') == '/playlist':
+                await reply.reply(t('ytclip_video_required'))
+                return
+            try:
+                start, end = map(normalize_clip_timestamp, match.groups())
+                if hms_to_seconds(start) >= hms_to_seconds(end):
+                    raise ValueError('End must be after start')
+            except ValueError:
+                await reply.reply(t('invalid_ytclip_range', example='12:30-14:05'))
+                return
+            await download(reply, link, start, end)
+
+        await event.client.reply_prompts.ask(
+            event,
+            t('ytclip_range_prompt', example='12:30-14:05', hour_example='01:12:30-01:14:05'),
+            pattern=CLIP_RANGE,
+            handler=on_range,
+            invalid_reply_text=t('invalid_ytclip_range', example='12:30-14:05'),
+        )
         return
 
-    start_time = match.group('start')
-    end_time = match.group('end')
+    match = re.fullmatch(
+        rf'/{command}\s+({HTTP_URL_PATTERN})\s+(\d{{2}}:[0-5]\d:[0-5]\d)\s+(\d{{2}}:[0-5]\d:[0-5]\d)',
+        event.message.raw_text or '',
+    )
+    if not match or hms_to_seconds(match[2]) >= hms_to_seconds(match[3]):
+        await event.reply(t(f'invalid_{command}_command'))
+        return
+    await download(event, *match.groups())
+
+
+async def extract_clip(link: str, options: dict[str, Any]) -> dict[str, Any]:
+    task = create_task(ydl_extract(link, options, download=True))
+    try:
+        return await shield(task)
+    except CancelledError:
+        # The downloader thread can still write to the job directory after cancellation.
+        with suppress(Exception):
+            await task
+        raise
+
+
+async def download_video_segment(
+    event: NewMessage.Event, link: str, start_time: str, end_time: str
+) -> None:
+    progress_message = await send_progress_message(event, t('starting_download'))
     start_seconds = hms_to_seconds(start_time)
     end_seconds = hms_to_seconds(end_time)
-    if start_seconds >= end_seconds:
-        await progress_message.edit(t('invalid_ytclip_command'))
-        return
 
     def download_ranges(*_: Any) -> list[dict[str, float]]:
         return [{'start_time': float(start_seconds), 'end_time': float(end_seconds)}]
 
-    ydl_opts = {
-        **params,
-        'noplaylist': True,
-        'format': 'bv*[height<=480]+ba/b[height<=480]',
-        'outtmpl': str(TMP_DIR / f'%(id)s-{start_seconds}-{end_seconds}.%(ext)s'),
-        'progress_hooks': ydl_progress_hooks(progress_message),
-        'postprocessors': [FFMPEG_VIDEO_CONVERT_PP, FFMPEG_METADATA_PP, THUMB_PP],
-        'writethumbnail': True,
-        'download_ranges': download_ranges,
-    }
+    with TemporaryDirectory(dir=TMP_DIR, prefix='ytclip-') as name:
+        directory = Path(name)
+        ydl_opts = {
+            **params,
+            'noplaylist': True,
+            'format': 'bv*[height<=480]+ba/b[height<=480]',
+            'outtmpl': str(directory / f'%(id)s-{start_seconds}-{end_seconds}.%(ext)s'),
+            'progress_hooks': ydl_progress_hooks(progress_message),
+            'postprocessors': [FFMPEG_VIDEO_CONVERT_PP, FFMPEG_METADATA_PP, THUMB_PP],
+            'writethumbnail': True,
+            'download_ranges': download_ranges,
+            'force_keyframes_at_cuts': True,
+        }
 
-    try:
-        info_dict = await ydl_extract(match.group('url'), ydl_opts, download=True)
-        file_candidates = [
-            p
-            for p in TMP_DIR.glob(f'{info_dict["id"]}-{start_seconds}-{end_seconds}.*')
-            if p.suffix.lower() not in {'.jpg', '.jpeg'}
-        ]
-        file_candidates.sort(key=lambda p: p.stat().st_size, reverse=True)
-        if not file_candidates:
-            await progress_message.edit(t('an_error_occurred', error=t('no_file_found')))
-            return
-        file_path = file_candidates[0]
+        try:
+            info_dict = await extract_clip(link, ydl_opts)
+            file_candidates = [
+                p
+                for p in directory.glob(f'{info_dict["id"]}-{start_seconds}-{end_seconds}.*')
+                if p.suffix.lower() == '.mp4'
+            ]
+            file_candidates.sort(key=lambda p: p.stat().st_size, reverse=True)
+            if not file_candidates:
+                await progress_message.edit(t('an_error_occurred', error=t('no_file_found')))
+                return
+            file_path = file_candidates[0]
 
-        thumb_path, thumb_cleanup_paths = pick_thumb(
-            TMP_DIR, f'{info_dict["id"]}-{start_seconds}-{end_seconds}.*'
-        )
-        await progress_message.edit(t('uploading_file'))
+            thumb_path, _ = pick_thumb(
+                directory, f'{info_dict["id"]}-{start_seconds}-{end_seconds}.*'
+            )
+            await progress_message.edit(t('uploading_file'))
 
-        safe_title = sanitize_filename(info_dict['title'])
-        start_slug = start_time.replace(':', '-')
-        end_slug = end_time.replace(':', '-')
-        file_path = file_path.rename(
-            file_path.with_name(f'{safe_title}-{start_slug}-{end_slug}{file_path.suffix}')
-        )
+            safe_title = sanitize_filename(info_dict['title'])
+            start_slug = start_time.replace(':', '-')
+            end_slug = end_time.replace(':', '-')
+            file_path = file_path.rename(
+                file_path.with_name(f'{safe_title}-{start_slug}-{end_slug}{file_path.suffix}')
+            )
 
-        attributes = media_attributes(
-            info_dict,
-            is_audio=False,
-            duration=int(info_dict.get('duration') or (end_seconds - start_seconds)),
-        )
-        await upload_file(
-            event,
-            file_path,
-            progress_message,
-            caption=build_caption(
-                info_dict['title'],
-                info_dict['webpage_url'],
-                [
-                    f'👤 {info_dict.get("uploader", "")}',
-                    f'⏱ {start_time} - {end_time}',
-                    f'💾 {naturalsize(file_path.stat().st_size, binary=True)}',
-                ],
-            ),
-            attributes=attributes,
-            supports_streaming=True,
-            mime_type='video/mp4' if file_path.suffix.lower() == '.mp4' else None,
-            thumb=str(thumb_path) if thumb_path else None,
-        )
-        file_path.unlink(missing_ok=True)
-        cleanup_paths(thumb_cleanup_paths)
-        await progress_message.edit(t('download_and_upload_completed'))
-    except Exception as e:  # noqa: BLE001
-        await progress_message.edit(t('an_error_occurred', error=f'\n<pre>{e!s}</pre>'))
+            attributes = media_attributes(
+                info_dict,
+                is_audio=False,
+                duration=end_seconds - start_seconds,
+            )
+            await upload_file(
+                event,
+                file_path,
+                progress_message,
+                caption=build_caption(
+                    info_dict['title'],
+                    info_dict['webpage_url'],
+                    [
+                        f'👤 {info_dict.get("uploader", "")}',
+                        f'⏱ {start_time} - {end_time}',
+                        f'💾 {naturalsize(file_path.stat().st_size, binary=True)}',
+                    ],
+                ),
+                attributes=attributes,
+                supports_streaming=True,
+                mime_type='video/mp4' if file_path.suffix.lower() == '.mp4' else None,
+                thumb=str(thumb_path) if thumb_path else None,
+            )
+            await progress_message.edit(t('download_and_upload_completed'))
+        except Exception as e:  # noqa: BLE001
+            await progress_message.edit(t('an_error_occurred', error=f'\n<pre>{e!s}</pre>'))
 
 
 async def get_info(event: NewMessage.Event | CallbackQuery.Event) -> None:
@@ -677,6 +765,79 @@ async def get_formats(event: NewMessage.Event | CallbackQuery.Event) -> None:
         await progress_message.edit(f'An error occurred:\n<pre>{e!s}</pre>')
 
 
+def playlist_selection_condition(event: NewMessage.Event, reply: Message | None) -> bool:
+    return bool(
+        PLAYLIST_LINK.fullmatch(extract_link((reply or event.message).raw_text or '') or '')
+    )
+
+
+async def request_playlist_selection(event: NewMessage.Event | CallbackQuery.Event) -> None:
+    if not isinstance(event, CallbackQuery.Event):
+        await event.reply(t('ytselect_prompt'))
+        return
+
+    async def preview(reply: NewMessage.Event, source: Message | None, match: Any) -> None:
+        link = extract_link(source.raw_text or '') if source else None
+        if not source or not link or not PLAYLIST_LINK.fullmatch(link):
+            await reply.reply(t('no_valid_url_found'))
+            return
+        try:
+            positions = selected_playlist_positions(match[0])
+        except ValueError:
+            await reply.reply(t('ytselect_invalid'))
+            return
+        selection = ','.join(map(str, positions))
+        progress = await send_progress_message(reply, t('fetching_available_formats'))
+        try:
+            info = await ydl_extract(
+                link,
+                {**params, 'extract_flat': 'in_playlist', 'playlist_items': selection},
+                download=False,
+            )
+        except Exception as error:  # noqa: BLE001
+            await progress.edit(t('an_error_occurred', error=f'\n{format_pre_block(str(error))}'))
+            return
+        entries = info.get('entries') or []
+        indices = info.get('requested_entries') or range(1, len(entries) + 1)
+        titles = {
+            index: entry.get('title')
+            for index, entry in zip(indices, entries, strict=False)
+            if entry
+        }
+        if not all(titles.get(index) for index in positions):
+            await progress.edit(t('ytselect_missing_entries'))
+            return
+        lines = [f'{index}. {" ".join(str(titles[index]).split())[:55]}' for index in positions]
+        # Use the confirmed URL even if the original message is edited.
+        confirmation = await reply.client.send_message(
+            reply.chat_id,
+            '\n'.join([selection, link, t('ytselect_preview'), *lines]),
+            reply_to=source.id,
+            parse_mode=None,
+            link_preview=False,
+        )
+        await reply.client.send_message(
+            reply.chat_id,
+            t('choose_format_type'),
+            reply_to=confirmation.id,
+            buttons=[
+                [
+                    Button.inline(t(kind), f'ytdown|type|{kind}|selection')
+                    for kind in ('audio', 'video')
+                ]
+            ],
+        )
+        await progress.delete()
+
+    await event.client.reply_prompts.ask(
+        event,
+        t('ytselect_prompt'),
+        pattern=PLAYLIST_SELECTION,
+        handler=preview,
+        invalid_reply_text=t('ytselect_invalid'),
+    )
+
+
 async def download_media(event: NewMessage.Event | CallbackQuery.Event) -> None:  # noqa: C901, PLR0911, PLR0912, PLR0915
     is_url_event = (
         isinstance(event, CallbackQuery.Event)
@@ -699,36 +860,51 @@ async def download_media(event: NewMessage.Event | CallbackQuery.Event) -> None:
         await event.reply(text, buttons=buttons)
         return
 
-    if isinstance(event, CallbackQuery.Event) and event.data:
-        data = event.data.decode('utf-8')
-        if data.startswith('ytdown|type|') or is_url_event:
-            _type = await inline_choice_grid(
-                event,
-                prefix='ytdown|type|',
-                prompt_text=t('choose_format_type'),
-                pairs=[
-                    (t('audio'), 'ytdown|type|audio'),
-                    (t('video'), 'ytdown|type|video'),
-                ],
-                cols=2,
-                cast=str,
-            )
-            if _type is None:
-                return
-            _format = ''
-        else:
-            parts = data.split('|')
-            _type = parts[1] if len(parts) > 1 else ''
-            _format = parts[2] if len(parts) > 2 else ''
+    data = event.data.decode() if event.data else ''
+    selected = data.endswith('|selection')
+    suffix = '|selection' if selected else ''
+    if selected and data.startswith('ytdown|type|'):
+        _type = data.split('|')[2]
+        _format = ''
+    elif data.startswith('ytdown|type|') or is_url_event:
+        _type = await inline_choice_grid(
+            event,
+            prefix='ytdown|type|',
+            prompt_text=t('choose_format_type'),
+            pairs=[
+                (t('audio'), 'ytdown|type|audio'),
+                (t('video'), 'ytdown|type|video'),
+            ],
+            cols=2,
+            cast=str,
+        )
+        if _type is None:
+            return
+        _format = ''
+    else:
+        parts = data.split('|')
+        _type = parts[1] if len(parts) > 1 else ''
+        _format = parts[2] if len(parts) > 2 else ''
+
+    if _type not in ('audio', 'video'):
+        await event.answer(t('invalid_ytdown_command'), alert=True)
+        return
 
     reply_message = await get_reply_message(event, previous=True)
-    link = extract_link(reply_message.raw_text)
     try:
-        playlist_items = parse_playlist_items_arg(reply_message.raw_text)
+        text = (reply_message.raw_text or '') if reply_message else ''
+        if selected:
+            selection, link, *_ = text.splitlines()
+            playlist_items = ','.join(map(str, selected_playlist_positions(selection)))
+        else:
+            link = extract_link(text)
+            playlist_items = parse_playlist_items_arg(text)
     except ValueError:
-        await safe_event_edit(event, t('invalid_ytdown_command'))
+        await safe_event_edit(
+            event, t('ytselect_invalid' if selected else 'invalid_ytdown_command')
+        )
         return
-    if not link:
+    if not link or (selected and not PLAYLIST_LINK.fullmatch(link)):
         await safe_event_edit(event, t('no_valid_url_found'))
         return
     progress_message = await send_progress_message(event, t('starting_process'))
@@ -767,10 +943,12 @@ async def download_media(event: NewMessage.Event | CallbackQuery.Event) -> None:
                 _type == 'video' and f['vcodec'] != 'none'
             ):
                 format_name = f'{f["format"]} | {f["ext"]} | {naturalsize(total_size, binary=True)}'
-                buttons.append([Button.inline(format_name, f'ytdown|{_type}|{format_id}')])
+                buttons.append([Button.inline(format_name, f'ytdown|{_type}|{format_id}{suffix}')])
         if not buttons:
             names = ('ba', 'wa') if _type == 'audio' else ('bv', 'wv')
-            buttons.append([Button.inline(name, f'ytdown|{_type}|{name}') for name in names])
+            buttons.append(
+                [Button.inline(name, f'ytdown|{_type}|{name}{suffix}') for name in names]
+            )
         await safe_event_edit(
             event,
             t('choose_format_for', type=t(_type), entry_count=entry_count),
@@ -853,69 +1031,61 @@ async def download_media(event: NewMessage.Event | CallbackQuery.Event) -> None:
         await progress_message.edit(t('an_error_occurred', error=f'\n<pre>{e!s}</pre>'))
 
 
-async def download_audio_segment(event: NewMessage.Event) -> None:
+async def download_audio_segment(
+    event: NewMessage.Event, link: str, start_time: str, end_time: str
+) -> None:
     progress_message = await send_progress_message(event, t('starting_audio_download'))
-    message = event.message
-    match = re.search(
-        rf'^/ytaudio\s+(?P<url>{HTTP_URL_PATTERN})\s+(?P<start>\d{{2}}:\d{{2}}:\d{{2}})\s+(?P<end>\d{{2}}:\d{{2}}:\d{{2}})$',
-        message.raw_text,
-    )
-    if not match:
-        await progress_message.edit(t('invalid_ytaudio_command'))
-        return
-
-    start_time = match.group('start')
-    end_time = match.group('end')
     start_seconds = hms_to_seconds(start_time)
     end_seconds = hms_to_seconds(end_time)
-    ydl_opts = {
-        **params,
-        'format': 'wa',
-        'outtmpl': str(TMP_DIR / f'%(id)s-{start_seconds}-{end_seconds}.%(ext)s'),
-        'progress_hooks': ydl_progress_hooks(progress_message),
-        'postprocessors': [THUMB_PP, AUDIO_EXTRACT_PP],
-        'writethumbnail': True,
-        'external_downloader': 'ffmpeg_i',
-        'external_downloader_args': ['-ss', str(start_seconds), '-to', str(end_seconds)],
-    }
+    with TemporaryDirectory(dir=TMP_DIR, prefix='ytclip-') as name:
+        directory = Path(name)
+        ydl_opts = {
+            **params,
+            'noplaylist': True,
+            'format': 'wa',
+            'outtmpl': str(directory / f'%(id)s-{start_seconds}-{end_seconds}.%(ext)s'),
+            'progress_hooks': ydl_progress_hooks(progress_message),
+            'postprocessors': [THUMB_PP, AUDIO_EXTRACT_PP],
+            'writethumbnail': True,
+            'external_downloader': 'ffmpeg_i',
+            'external_downloader_args': ['-ss', str(start_seconds), '-to', str(end_seconds)],
+        }
 
-    try:
-        info_dict = await ydl_extract(match.group('url'), ydl_opts, download=True)
-        file_path = Path(TMP_DIR / f'{info_dict["id"]}-{start_seconds}-{end_seconds}.opus')
-        file_path = file_path.rename(file_path.with_suffix('.ogg'))
-        thumb_path, thumb_cleanup_paths = pick_thumb(
-            TMP_DIR, f'{info_dict["id"]}-{start_seconds}-{end_seconds}.*'
-        )
-        await progress_message.edit(t('uploading_audio_segment'))
-        attributes = media_attributes(
-            info_dict,
-            is_audio=True,
-            duration=end_seconds - start_seconds,
-            title=f'{info_dict["title"]} ({start_time} - {end_time})',
-        )
-        await upload_file(
-            event,
-            file_path,
-            progress_message,
-            caption=build_caption(
-                info_dict['title'],
-                info_dict['webpage_url'],
-                [
-                    f'👤 {info_dict.get("uploader", "")}',
-                    f'⏱ {end_seconds - start_seconds} seconds',
-                ],
-                title_suffix=f' ({start_time} - {end_time})',
-                blank_line_before_url=False,
-            ),
-            attributes=attributes,
-            mime_type='audio/ogg',
-            thumb=str(thumb_path) if thumb_path else None,
-        )
-        file_path.unlink(missing_ok=True)
-        cleanup_paths(thumb_cleanup_paths)
-        await progress_message.edit(t('audio_segment_download_and_upload_completed'))
-    except Exception as e:  # noqa: BLE001
-        await progress_message.edit(t('an_error_occurred', error=f'\n<pre>{e!s}</pre>'))
+        try:
+            info_dict = await extract_clip(link, ydl_opts)
+            file_path = Path(directory / f'{info_dict["id"]}-{start_seconds}-{end_seconds}.opus')
+            file_path = file_path.rename(file_path.with_suffix('.ogg'))
+            thumb_path, _ = pick_thumb(
+                directory, f'{info_dict["id"]}-{start_seconds}-{end_seconds}.*'
+            )
+            await progress_message.edit(t('uploading_audio_segment'))
+            attributes = media_attributes(
+                info_dict,
+                is_audio=True,
+                duration=end_seconds - start_seconds,
+                title=f'{info_dict["title"]} ({start_time} - {end_time})',
+            )
+            await upload_file(
+                event,
+                file_path,
+                progress_message,
+                caption=build_caption(
+                    info_dict['title'],
+                    info_dict['webpage_url'],
+                    [
+                        f'👤 {info_dict.get("uploader", "")}',
+                        f'⏱ {end_seconds - start_seconds} seconds',
+                    ],
+                    title_suffix=f' ({start_time} - {end_time})',
+                    blank_line_before_url=False,
+                ),
+                attributes=attributes,
+                mime_type='audio/ogg',
+                thumb=str(thumb_path) if thumb_path else None,
+            )
+            await progress_message.edit(t('audio_segment_download_and_upload_completed'))
+        except Exception as e:  # noqa: BLE001
+            await progress_message.edit(t('an_error_occurred', error=f'\n<pre>{e!s}</pre>'))
 
 
 class YTDLP(ModuleBase):
@@ -923,28 +1093,35 @@ class YTDLP(ModuleBase):
     description = t('_ytdlp_module_description')
     commands: ClassVar[ModuleBase.CommandsT] = {
         'ytclip': Command(
-            handler=download_video_segment,
+            handler=partial(request_segment, audio=False),
             description=t('_ytclip_description'),
             pattern=re.compile(
                 rf'^/ytclip\s+{HTTP_URL_PATTERN}\s+\d{2}:\d{2}:\d{2}\s+\d{2}:\d{2}:\d{2}$'
             ),
             condition=has_valid_url,
-            is_applicable_for_reply=False,
+            is_applicable_for_reply=True,
         ),
         'ytaudio': Command(
-            handler=download_audio_segment,
+            handler=partial(request_segment, audio=True),
             description=t('_ytaudio_description'),
             pattern=re.compile(
                 rf'^/ytaudio\s+{HTTP_URL_PATTERN}\s+\d{2}:\d{2}:\d{2}\s+\d{2}:\d{2}:\d{2}$'
             ),
             condition=has_valid_url,
-            is_applicable_for_reply=False,
+            is_applicable_for_reply=True,
         ),
         'ytdown': Command(
             handler=download_media,
             description=t('_ytdown_description'),
             pattern=re.compile(rf'^/ytdown\s+{HTTP_URL_PATTERN}(?:\s+\S+)?$'),
             condition=has_valid_url,
+            is_applicable_for_reply=True,
+        ),
+        'ytselect': Command(
+            handler=request_playlist_selection,
+            description=t('_ytselect_description'),
+            pattern=PLAYLIST_LINK,
+            condition=playlist_selection_condition,
             is_applicable_for_reply=True,
         ),
         'ytformats': Command(
