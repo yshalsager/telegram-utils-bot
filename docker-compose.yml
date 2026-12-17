@@ -1,6 +1,7 @@
 services:
   telegram_utils_bot:
     container_name: telegram_utils_bot
+    init: true
     build:
       context: ./
       dockerfile: Dockerfile
