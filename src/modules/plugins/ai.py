@@ -40,19 +40,19 @@ from src.utils.telegram import (
     send_progress_message,
 )
 
-OCR_MODEL = 'gemini-4-hydrogen'
+OCR_MODEL = 'gemini-helium'
 OCR_MODEL_RPM = 10
 OCR_IMAGE_DPI = 300
 OCR_IMAGE_MAX_WIDTH = 3000
 OCR_MAX_OUTPUT_TOKENS = 64_000
 GEMINI_MODELS: list[str] = [
+    OCR_MODEL,
     'gemini-flash-latest',
     'gemini-flash-lite-latest',
     'gemini-4-hydrogen',
     'gemini-3.8-flash',
     'gemini-3.6-flash',
     'gemini-3.5-flash-lite',
-    'gemini-3.1-flash-lite',
 ]
 OCR_PROMPT = """Extract text from this page, it is mostly in arabic
 Remove the page Number (may be at the top or bottom of the page)
