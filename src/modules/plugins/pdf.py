@@ -929,6 +929,22 @@ async def ocrmypdf(event: NewMessage.Event | CallbackQuery.Event) -> None:
 
 
 async def waraqa_ocr(event: NewMessage.Event | CallbackQuery.Event) -> None:
+    model = 'standard'
+    if isinstance(event, CallbackQuery.Event):
+        choice = await inline_choice_grid(
+            event,
+            prefix='m|waraqa|',
+            prompt_text=t('waraqa_choose_model'),
+            pairs=[
+                (t('waraqa_model_standard'), 'm|waraqa|standard'),
+                (t('waraqa_model_turath'), 'm|waraqa|turath'),
+            ],
+            cols=1,
+            cast=str,
+        )
+        if choice not in ('standard', 'turath'):
+            return
+        model = choice
     message = (
         event.message
         if isinstance(event, NewMessage.Event) and event.message.file
@@ -969,9 +985,11 @@ async def waraqa_ocr(event: NewMessage.Event | CallbackQuery.Event) -> None:
                         pages,
                         title,
                         report,
+                        model=model,
                     )
+                    label = 'waraqa-turath' if model == 'turath' else 'waraqa'
                     for path in files:
-                        renamed = path.rename(path.with_name(f'{filename}.waraqa{path.suffix}'))
+                        renamed = path.rename(path.with_name(f'{filename}.{label}{path.suffix}'))
                         await upload_file_and_cleanup(event, renamed, progress, force_document=True)
         await progress.edit(t('waraqa_completed'))
     except TimeoutError:

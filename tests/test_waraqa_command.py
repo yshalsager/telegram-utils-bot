@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import pymupdf
 from PIL import Image
 from src.modules.plugins.pdf import PDF, waraqa_ocr
-from telethon.events import NewMessage
+from telethon.events import CallbackQuery, NewMessage
 
 
 class WaraqaCommandTest(IsolatedAsyncioTestCase):
@@ -57,7 +57,7 @@ class WaraqaCommandTest(IsolatedAsyncioTestCase):
             message=SimpleNamespace(photo=None, file=None, raw_text=f'/waraqa {selection}'.strip()),
         )
 
-    async def make_outputs(self, input_file, output_dir, pages, title, progress):
+    async def make_outputs(self, input_file, output_dir, pages, title, progress, *, model):
         output_dir.mkdir()
         names = ['book.txt', 'book.docx', 'book.epub']
         if input_file.suffix == '.pdf':
@@ -67,6 +67,23 @@ class WaraqaCommandTest(IsolatedAsyncioTestCase):
             path.write_text('output')
         await progress(len(pages))
         return paths
+
+    async def test_submenu_offers_both_models_before_starting_ocr(self) -> None:
+        event = Mock(spec=CallbackQuery.Event, data=b'm|waraqa', edit=AsyncMock())
+        await PDF().handle(event, 'waraqa')
+        self.convert.assert_not_awaited()
+        assert [row[0].data for row in event.edit.await_args.kwargs['buttons']] == [
+            b'm|waraqa|standard',
+            b'm|waraqa|turath',
+        ]
+
+        for model, label in (('standard', 'waraqa'), ('turath', 'waraqa-turath')):
+            with self.subTest(model=model):
+                event.data = f'm|waraqa|{model}'.encode()
+                await PDF().handle(event, f'waraqa|{model}')
+                assert self.convert.await_args
+                assert self.convert.await_args.kwargs['model'] == model
+                assert self.upload.await_args_list[-4].args[1].name == f'كتاب.{label}.txt'
 
     async def test_reply_command_selects_pages_uploads_and_cleans(self) -> None:
         await waraqa_ocr(self.event('1,3'))

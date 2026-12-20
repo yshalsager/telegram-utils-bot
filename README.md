@@ -237,7 +237,7 @@ uv run -m src
 - [OCRmyPDF](https://github.com/ocrmypdf/OCRmyPDF)
 - [tafrigh](https://github.com/ieasybooks/tafrigh)
 - [TinyASR](https://github.com/yshalsager/tinyasr-python)
-- [Waraqa](https://github.com/ieasybooks/waraqa)
+- [Waraqa](https://github.com/ieasybooks/waraqa) and [Waraqa Turath H96](https://github.com/Manny8777/waraqa-turath-h96)
 - [SumoOCR tiny](https://github.com/docsumo/sumoOCR-tiny)
 - [tahweel](https://github.com/ieasybooks/tahweel)
 - [Plate](https://github.com/delivrance/plate)

@@ -123,6 +123,44 @@ class WaraqaImageWorkerTest(TestCase):
 
             self.run_image(root, source, check)
 
+    def test_turath_replaces_only_the_reader(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / 'book.pdf'
+            args = [
+                'waraqa',
+                str(source),
+                str(root),
+                '--title=كتاب',
+                '--model=turath',
+                '--pages',
+                '1',
+            ]
+            with (
+                patch('sys.argv', args),
+                patch(
+                    'huggingface_hub.hf_hub_download', return_value='/cache/turath.onnx'
+                ) as download,
+                patch('waraqa.book.resolve_model_paths') as resolve,
+                patch(
+                    'waraqa.book.convert',
+                    return_value=SimpleNamespace(
+                        text=root / 'book.txt',
+                        docx=None,
+                        epub=None,
+                        searchable_pdf=None,
+                    ),
+                ) as convert,
+            ):
+                main()
+            download.assert_called_once_with(
+                'manny8777/waraqa-turath-h96',
+                'waraqa-turath-h96.onnx',
+                revision='cd407b46407c6b05a049a2756741f371dce5354b',
+            )
+            resolve.assert_called_once_with(reader_path='/cache/turath.onnx')
+            assert convert.call_args.kwargs['model_paths'] is resolve.return_value
+
     def test_invalid_image_is_rejected_before_conversion(self) -> None:
         with TemporaryDirectory() as directory:
             root = Path(directory)
