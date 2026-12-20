@@ -9,6 +9,7 @@ import orjson
 from tinyasr import Model, Piece, Result
 
 from src.utils.i18n import t
+from src.utils.subtitles import srt_timestamp
 
 MAX_AUDIO_SECONDS = 2 * 60 * 60
 transcription_slot = Semaphore(1)
@@ -22,13 +23,6 @@ for model_name in orjson.loads(files('tinyasr').joinpath('models.json').read_byt
 @lru_cache(maxsize=1)
 def get_tinyasr_model(model_name: str) -> Model:
     return Model(model_name, threads=2)
-
-
-def srt_timestamp(seconds: float) -> str:
-    minutes, milliseconds = divmod(round(seconds * 1000), 60_000)
-    hours, minutes = divmod(minutes, 60)
-    seconds, milliseconds = divmod(milliseconds, 1000)
-    return f'{hours:02}:{minutes:02}:{seconds:02},{milliseconds:03}'
 
 
 def tinyasr_subtitles(pieces: tuple[Piece, ...]) -> str:

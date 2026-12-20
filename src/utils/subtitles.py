@@ -6,6 +6,13 @@ import regex as re
 from src.utils.run import run_command
 
 
+def srt_timestamp(seconds: float) -> str:
+    minutes, milliseconds = divmod(round(seconds * 1000), 60_000)
+    hours, minutes = divmod(minutes, 60)
+    seconds, milliseconds = divmod(milliseconds, 1000)
+    return f'{hours:02}:{minutes:02}:{seconds:02},{milliseconds:03}'
+
+
 def srt_to_txt(srt_file: Path, txt_file: Path | None = None) -> Path:
     """
     Convert an SRT subtitle file to a plain text file.

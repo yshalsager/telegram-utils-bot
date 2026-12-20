@@ -5,7 +5,9 @@ from functools import partial
 from mimetypes import guess_type
 from os import getenv
 from pathlib import Path
+from shlex import join
 from shutil import rmtree
+from tempfile import TemporaryDirectory
 from time import time
 from typing import Any, ClassVar, cast
 from uuid import uuid4
@@ -28,10 +30,22 @@ from src.modules.plugins.media import (
     split_audio_for_transcription,
 )
 from src.utils.command import Command
-from src.utils.downloads import download_to_temp_file, get_download_name, upload_file_and_cleanup
+from src.utils.downloads import (
+    download_to_temp_file,
+    get_download_name,
+    safe_file_name,
+    upload_file_and_cleanup,
+)
 from src.utils.filters import has_file, has_media, has_pdf_file, has_photo_or_photo_file
+from src.utils.gemini import (
+    GEMINI_TRANSCRIBE_MODEL,
+    format_gemini_transcript,
+    gemini_audio_file,
+    transcribe_gemini_audio,
+)
 from src.utils.i18n import t
 from src.utils.json_processing import json_options
+from src.utils.run import run_command
 from src.utils.telegram import (
     delete_message_after,
     edit_or_send_as_file,
@@ -76,7 +90,6 @@ Each new footnote should start in a new line, even if if in the same line in the
 Do Not rely or compare with on any memorized texts. Only OCR the text present in the image.
 """
 GEMINI_TRANSCRIBE_CHUNK_SECONDS = 30 * 60
-GEMINI_FILES_API_BASE = 'https://generativelanguage.googleapis.com'
 MISTRAL_API_BASE = 'https://api.mistral.ai/v1'
 MISTRAL_OCR_MODEL = 'mistral-ocr-latest'
 
@@ -153,72 +166,14 @@ async def get_message_for_processing(event: NewMessage.Event | CallbackQuery.Eve
 async def prompt_with_gemini_file_attachment(
     model: llm.AsyncModel, prompt: str, chunk_path: Path, api_key: str
 ) -> str:
-    num_bytes = chunk_path.stat().st_size
-    async with aiohttp.ClientSession() as session:
-        async with session.post(
-            f'{GEMINI_FILES_API_BASE}/upload/v1beta/files?key={api_key}',
-            headers={
-                'X-Goog-Upload-Protocol': 'resumable',
-                'X-Goog-Upload-Command': 'start',
-                'X-Goog-Upload-Header-Content-Length': str(num_bytes),
-                'X-Goog-Upload-Header-Content-Type': 'audio/ogg',
-                'Content-Type': 'application/json',
-            },
-            json={'file': {'display_name': chunk_path.name}},
-        ) as response:
-            response.raise_for_status()
-            upload_url = response.headers.get('x-goog-upload-url')
-            if not upload_url:
-                raise RuntimeError('Gemini Files API upload URL was not returned')
-
-        async with session.post(
-            upload_url,
-            headers={
-                'Content-Length': str(num_bytes),
-                'X-Goog-Upload-Offset': '0',
-                'X-Goog-Upload-Command': 'upload, finalize',
-            },
-            data=chunk_path.read_bytes(),
-        ) as response:
-            response.raise_for_status()
-            file_info = (await response.json()).get('file') or {}
-            file_uri = file_info.get('uri')
-            file_name = file_info.get('name')
-            if not file_uri or not file_name:
-                raise RuntimeError('Gemini Files API response missing file uri/name')
-
-        try:
-            for _ in range(60):
-                async with session.get(
-                    f'{GEMINI_FILES_API_BASE}/v1beta/{file_name}?key={api_key}'
-                ) as response:
-                    response.raise_for_status()
-                    payload = await response.json()
-                state = str((payload.get('file') or payload).get('state') or '').upper()
-                if state == 'ACTIVE':
-                    break
-                if state in ('FAILED', 'ERROR'):
-                    raise RuntimeError(f'Gemini file processing failed: {state}')
-                await sleep(2)
-            else:
-                raise RuntimeError('Timed out waiting for Gemini uploaded file to become active')
-
-            response = await call_gemini_with_retries(
-                operation=f'transcription chunk file {chunk_path.name}',
-                action=lambda: model.prompt(
-                    prompt,
-                    attachments=[llm.Attachment(type='audio/ogg', url=file_uri)],
-                ),
-            )
-            return (await response.text()).strip()
-        finally:
-            async with session.delete(
-                f'{GEMINI_FILES_API_BASE}/v1beta/{file_name}?key={api_key}'
-            ) as response:
-                if response.status >= 400:
-                    logger.warning(
-                        f'Failed to delete Gemini file {file_name}: HTTP {response.status}'
-                    )
+    async with gemini_audio_file(chunk_path, api_key) as (_, file_uri):
+        response = await call_gemini_with_retries(
+            operation=f'transcription chunk file {chunk_path.name}',
+            action=lambda: model.prompt(
+                prompt, attachments=[llm.Attachment(type='audio/ogg', url=file_uri)]
+            ),
+        )
+        return (await response.text()).strip()
 
 
 async def get_gemini_model(
@@ -237,10 +192,11 @@ async def get_gemini_model(
 
 
 async def choose_gemini_model(
-    event: NewMessage.Event | CallbackQuery.Event, *, prefix: str
+    event: NewMessage.Event | CallbackQuery.Event, *, prefix: str, transcription: bool = False
 ) -> str | None:
     if not isinstance(event, CallbackQuery.Event):
         return OCR_MODEL
+    models = [GEMINI_TRANSCRIBE_MODEL, *GEMINI_MODELS] if transcription else GEMINI_MODELS
     model_name = await inline_choice_grid(
         event,
         prefix=prefix,
@@ -250,12 +206,12 @@ async def choose_gemini_model(
                 name.replace('gemini-', '').replace('-', ' ').title(),
                 f'{prefix}{name}',
             )
-            for name in GEMINI_MODELS
+            for name in models
         ],
         cols=2,
         cast=str,
     )
-    if model_name and model_name not in GEMINI_MODELS:
+    if model_name and model_name not in models:
         await event.reply(f'{t("invalid_model")}: <code>{model_name}</code>')
         return None
     return model_name
@@ -675,11 +631,89 @@ async def mistral_ocr_document(event: NewMessage.Event | CallbackQuery.Event) ->
         rmtree(output_dir, ignore_errors=True)
 
 
+async def gemini_transcribe_with_timestamps(event: NewMessage.Event | CallbackQuery.Event) -> None:
+    if not (api_key := getenv('LLM_GEMINI_KEY')):
+        await event.reply(f'{t("missing_api_key")}: <code>LLM_GEMINI_KEY</code>')
+        return
+    message = await get_message_for_processing(event)
+    progress = await send_progress_message(event, t('starting_transcription'))
+    try:
+        with TemporaryDirectory(dir=TMP_DIR, prefix='gemini-transcribe-') as name:
+            directory = Path(name)
+            audio = directory / 'audio.ogg'
+            async with download_to_temp_file(
+                event, message, progress, temp_dir=directory
+            ) as source:
+                await progress.edit(t('converting_media'))
+                _, code = await run_command(
+                    join(
+                        [
+                            'ffmpeg',
+                            '-v',
+                            'error',
+                            '-nostdin',
+                            '-i',
+                            str(source),
+                            '-map',
+                            '0:a:0',
+                            '-ac',
+                            '1',
+                            '-ar',
+                            '16000',
+                            '-c:a',
+                            'libopus',
+                            '-b:a',
+                            '32k',
+                            str(audio),
+                        ]
+                    )
+                )
+                if code:
+                    await progress.edit(t('corrupt_media_file'))
+                    return
+            await progress.edit(t('starting_transcription'))
+            async with gemini_audio_file(audio, api_key) as (session, uri):
+                result = await call_gemini_with_retries(
+                    operation='timestamped transcription',
+                    action=lambda: transcribe_gemini_audio(session, uri, api_key, 'ar-EG'),
+                )
+            text, subtitles = format_gemini_transcript(result)
+            if not text:
+                await progress.edit(t('no_speech_detected'))
+                return
+            stem = (
+                safe_file_name(get_download_name(message).stem, 'transcription')
+                .encode()[:200]
+                .decode(errors='ignore')
+            )
+            for ext, content in (('txt', text), ('srt', subtitles)):
+                if content:
+                    output = directory / f'{stem}.gemini.{ext}'
+                    output.write_text(content)
+                    await upload_file_and_cleanup(event, output, progress, force_document=True)
+            await progress.edit(
+                t('transcription_completed' if subtitles else 'gemini_missing_timestamps')
+            )
+    except GeminiQuotaExceededError:
+        await progress.edit(t('gemini_quota_exceeded'))
+    except aiohttp.ClientResponseError as error:
+        await progress.edit(
+            t('gemini_quota_exceeded' if error.status == 429 else 'failed_to_transcribe')
+        )
+    except OSError, RuntimeError, aiohttp.ClientError, TimeoutError, ValueError:
+        await progress.edit(t('failed_to_transcribe'))
+
+
 async def gemini_transcribe_media(  # noqa: C901, PLR0911, PLR0912, PLR0915
     event: NewMessage.Event | CallbackQuery.Event,
 ) -> None:
-    model_name = await choose_gemini_model(event, prefix='m|gemini_transcribe|model|')
+    model_name = await choose_gemini_model(
+        event, prefix='m|gemini_transcribe|model|', transcription=True
+    )
     if model_name is None:
+        return
+    if model_name == GEMINI_TRANSCRIBE_MODEL:
+        await gemini_transcribe_with_timestamps(event)
         return
 
     model = await get_gemini_model(event, model_name)
