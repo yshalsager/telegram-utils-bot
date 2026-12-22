@@ -9,7 +9,7 @@ from time import sleep
 from typing import Any, ClassVar, cast
 
 import aiohttp
-import orjson
+import meteorjson
 import regex as re
 from google.auth.exceptions import RefreshError
 from google.auth.transport.requests import Request
@@ -69,7 +69,7 @@ def get_youtube_client_config() -> tuple[str, str] | None:
     if not client_secrets_file:
         return None
 
-    payload = orjson.loads(Path(client_secrets_file).read_bytes())
+    payload = meteorjson.loads(Path(client_secrets_file).read_bytes())
     config = payload.get('installed') or payload.get('web')
     if not config:
         return None
@@ -137,13 +137,15 @@ def load_youtube_channels(user_id: int) -> dict[str, dict[str, Any]]:
     path = youtube_channels_path(user_id)
     if not path.exists():
         return {}
-    return cast(dict[str, dict[str, Any]], orjson.loads(path.read_text()))
+    return cast(dict[str, dict[str, Any]], meteorjson.loads(path.read_text()))
 
 
 def save_youtube_channels(user_id: int, channels: dict[str, dict[str, Any]]) -> None:
     path = youtube_channels_path(user_id)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(orjson.dumps(channels, option=orjson.OPT_INDENT_2 | orjson.OPT_SORT_KEYS))
+    path.write_bytes(
+        meteorjson.dumps(channels, option=meteorjson.OPT_INDENT_2 | meteorjson.OPT_SORT_KEYS)
+    )
 
 
 def remove_youtube_channel(user_id: int, alias: str) -> bool:
@@ -179,7 +181,7 @@ def load_youtube_credentials(user_id: int, alias: str) -> Credentials | None:
         return None
 
     client_id, client_secret = client_config
-    payload = orjson.loads(decrypt_state_secret(token_path.read_text()))
+    payload = meteorjson.loads(decrypt_state_secret(token_path.read_text()))
     credentials = Credentials(
         token=payload.get('token'),
         refresh_token=payload.get('refresh_token'),
@@ -411,7 +413,7 @@ async def start_youtube_auth(event: NewMessage.Event | CallbackQuery.Event) -> N
 
     auth_path = youtube_pending_auth_path(user_id)
     auth_path.parent.mkdir(parents=True, exist_ok=True)
-    auth_path.write_text(encrypt_state_secret(orjson.dumps(payload).decode()))
+    auth_path.write_text(encrypt_state_secret(meteorjson.dumps(payload).decode()))
     await edit_or_reply(
         event,
         t(
@@ -439,7 +441,7 @@ async def check_youtube_auth(event: NewMessage.Event | CallbackQuery.Event) -> N
         return
 
     client_id, client_secret = client_config
-    payload = orjson.loads(decrypt_state_secret(auth_path.read_text()))
+    payload = meteorjson.loads(decrypt_state_secret(auth_path.read_text()))
     async with (
         aiohttp.ClientSession() as session,
         session.post(

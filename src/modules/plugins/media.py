@@ -10,7 +10,7 @@ from typing import Any, ClassVar, cast
 from uuid import uuid4
 
 import aiohttp
-import orjson
+import meteorjson
 import regex as re
 from llm import Attachment, get_model
 from pydub import AudioSegment
@@ -299,7 +299,7 @@ async def get_stream_info(stream_specifier: str, file_path: Path) -> dict[str, A
         f'stream=codec_name,duration,width,height,pix_fmt,sample_rate,channels,channel_layout,avg_frame_rate:stream_disposition=attached_pic '
         f'-of json {shell_arg(file_path)}'
     )
-    info = orjson.loads(output)
+    info = meteorjson.loads(output)
     return cast(dict[str, Any], info['streams'][0]) if info and info.get('streams') else {}
 
 
@@ -307,7 +307,7 @@ async def get_format_info(file_path: Path) -> dict[str, Any]:
     output, _ = await run_command(
         f'ffprobe -v error -show_entries format=duration,tags -of json {shell_arg(file_path)}'
     )
-    info = orjson.loads(output)
+    info = meteorjson.loads(output)
     return cast(dict[str, Any], info['format']) if info.get('format') else {}
 
 
@@ -732,7 +732,7 @@ def get_google_transcript(response_text: str) -> str | None:
     for line in response_text.splitlines():
         if not line.strip():
             continue
-        result = orjson.loads(line)
+        result = meteorjson.loads(line)
         results = result.get('result') or []
         if not results:
             continue
@@ -826,7 +826,7 @@ async def transcribe_with_cohere(
                     body = await response.read()
                     if response.status >= 400:
                         raise RuntimeError(body.decode(errors='replace'))
-                    if text := orjson.loads(body).get('text', '').strip():
+                    if text := meteorjson.loads(body).get('text', '').strip():
                         parts.append(text)
 
     if not parts:
@@ -1235,7 +1235,9 @@ async def media_info(event: NewMessage.Event | CallbackQuery.Event) -> None:
         if code:
             message = f'{t("failed_to_get_info")}\n<pre>{output}</pre>'
         else:
-            info = orjson.dumps(process_dict(orjson.loads(output)), option=json_options).decode()
+            info = meteorjson.dumps(
+                process_dict(meteorjson.loads(output)), option=json_options
+            ).decode()
             message = f'<pre>{info}</pre>'
         await edit_or_send_as_file(event, progress_message, message)
 
@@ -1577,7 +1579,7 @@ async def extract_subtitle(event: NewMessage.Event) -> None:
             await status_message.edit(t('failed_to_get_stream_info'))
             return
 
-        streams = orjson.loads(output)['streams']
+        streams = meteorjson.loads(output)['streams']
         subtitle_streams = [s for s in streams if s['codec_type'] == 'subtitle']
 
         if not subtitle_streams:
@@ -1615,7 +1617,7 @@ async def extract_media_attachments(event: NewMessage.Event | CallbackQuery.Even
             await progress_message.edit(t('failed_to_get_stream_info'))
             return
 
-        streams = get_media_attachment_streams(orjson.loads(output).get('streams', []))
+        streams = get_media_attachment_streams(meteorjson.loads(output).get('streams', []))
         if not streams:
             await progress_message.edit(t('no_media_attachments'))
             return

@@ -16,7 +16,7 @@ from time import monotonic
 from typing import Any, ClassVar
 from urllib.parse import urlsplit
 
-import orjson
+import meteorjson
 import regex as re
 from humanize import i18n, naturalsize, precisedelta
 from telethon import Button
@@ -590,7 +590,7 @@ async def get_info(event: NewMessage.Event | CallbackQuery.Event) -> None:
     try:
         info_dict = await ydl_extract(link, ydl_opts, download=False)
         processed_info = process_dict(info_dict)
-        json_str = orjson.dumps(processed_info, option=json_options).decode()
+        json_str = meteorjson.dumps(processed_info, option=json_options).decode()
         edited = await edit_or_send_as_file(
             event,
             progress_message,

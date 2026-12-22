@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-import orjson
+import meteorjson
 from cryptography.fernet import Fernet
 from google.auth.exceptions import RefreshError
 from google.oauth2.credentials import Credentials
@@ -109,7 +109,7 @@ class YouTubeHelpersTest(TestCase):
         with TemporaryDirectory() as temp_dir:
             secrets_file = Path(temp_dir) / 'client_secret.json'
             secrets_file.write_bytes(
-                orjson.dumps(
+                meteorjson.dumps(
                     {'installed': {'client_id': 'file-client-id', 'client_secret': 'file-secret'}}
                 )
             )

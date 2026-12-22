@@ -2,11 +2,14 @@ from collections.abc import Callable
 from datetime import timedelta
 from typing import Any
 
-import orjson
+import meteorjson
 from humanize import naturalsize, precisedelta
 
 json_options = (
-    orjson.OPT_INDENT_2 | orjson.OPT_SORT_KEYS | orjson.OPT_NAIVE_UTC | orjson.OPT_OMIT_MICROSECONDS
+    meteorjson.OPT_INDENT_2
+    | meteorjson.OPT_SORT_KEYS
+    | meteorjson.OPT_NAIVE_UTC
+    | meteorjson.OPT_OMIT_MICROSECONDS
 )
 processors: dict[str, Callable[[Any], Any]] = {
     'size': naturalsize,

@@ -5,7 +5,7 @@ from importlib.resources import files
 from pathlib import Path
 
 import av
-import orjson
+import meteorjson
 from tinyasr import Model, Piece, Result
 
 from src.utils.i18n import t
@@ -14,7 +14,7 @@ from src.utils.subtitles import srt_timestamp
 MAX_AUDIO_SECONDS = 2 * 60 * 60
 transcription_slot = Semaphore(1)
 language_models: dict[str, str] = {}
-for model_name in orjson.loads(files('tinyasr').joinpath('models.json').read_bytes()):
+for model_name in meteorjson.loads(files('tinyasr').joinpath('models.json').read_bytes()):
     if model_name != 'silero_vad':
         for language in model_name.split('-'):
             language_models.setdefault(language, model_name)

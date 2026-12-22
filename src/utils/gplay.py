@@ -8,7 +8,7 @@ from urllib.parse import parse_qs, urlparse
 from zipfile import ZIP_DEFLATED, ZipFile
 
 import aiohttp
-import orjson
+import meteorjson
 import regex as re
 
 from src import STATE_DIR, TMP_DIR
@@ -247,8 +247,8 @@ def load_cached_auth(arch: str) -> dict[str, Any] | None:
     if not path.exists():
         return None
     try:
-        auth = orjson.loads(path.read_bytes())
-    except orjson.JSONDecodeError:
+        auth = meteorjson.loads(path.read_bytes())
+    except meteorjson.JSONDecodeError:
         return None
     return auth if auth.get('authToken') and auth.get('gsfId') else None
 
@@ -257,7 +257,9 @@ def save_cached_auth(arch: str, auth: dict[str, Any]) -> None:
     path = auth_cache_path(arch)
     path.parent.mkdir(exist_ok=True)
     tmp_path = path.with_suffix('.tmp')
-    tmp_path.write_bytes(orjson.dumps(auth, option=orjson.OPT_INDENT_2 | orjson.OPT_SORT_KEYS))
+    tmp_path.write_bytes(
+        meteorjson.dumps(auth, option=meteorjson.OPT_INDENT_2 | meteorjson.OPT_SORT_KEYS)
+    )
     tmp_path.chmod(0o600)
     tmp_path.replace(path)
 

@@ -12,7 +12,7 @@ from typing import ClassVar
 from zipfile import BadZipFile, ZipFile
 
 import aiohttp
-import orjson
+import meteorjson
 import regex as re
 from telethon.errors import FloodWaitError
 from telethon.events import NewMessage
@@ -104,7 +104,7 @@ async def restart(event: NewMessage.Event) -> None:
     """Restart the bot."""
     restart_message = await event.reply(t('restarting_please_wait'))
     Path('restart.json').write_text(
-        orjson.dumps({'chat': restart_message.chat_id, 'message': restart_message.id}).decode()
+        meteorjson.dumps({'chat': restart_message.chat_id, 'message': restart_message.id}).decode()
     )
     execl(executable, executable, '-m', 'src')  # noqa: S606
 

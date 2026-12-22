@@ -12,7 +12,7 @@ from pathlib import Path
 from shutil import rmtree
 from typing import Any, cast
 
-import orjson
+import meteorjson
 from telethon import Button, TelegramClient
 from telethon.events import CallbackQuery, InlineQuery, NewMessage, StopPropagation
 
@@ -72,7 +72,7 @@ async def handle_restart() -> None:
     if not restart_path.exists():
         return
 
-    restart_message = orjson.loads(restart_path.read_text())
+    restart_message = meteorjson.loads(restart_path.read_text())
     await get_bot().edit_message(
         restart_message['chat'],
         restart_message['message'],

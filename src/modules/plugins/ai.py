@@ -15,7 +15,7 @@ from uuid import uuid4
 import aiohttp
 import llm
 import llm_gemini
-import orjson
+import meteorjson
 import pymupdf
 import regex as re
 from chrome_lens_py import LensAPI
@@ -346,7 +346,7 @@ async def call_mistral_ocr(
                 body = await response.read()
                 if response.status >= 400:
                     raise RuntimeError(body.decode(errors='replace'))
-                file_id = orjson.loads(body)['id']
+                file_id = meteorjson.loads(body)['id']
 
         try:
             request: dict[str, Any] = {
@@ -359,7 +359,7 @@ async def call_mistral_ocr(
                 body = await response.read()
                 if response.status >= 400:
                     raise RuntimeError(body.decode(errors='replace'))
-                return cast(dict[str, Any], orjson.loads(body))
+                return cast(dict[str, Any], meteorjson.loads(body))
         finally:
             async with session.delete(f'{MISTRAL_API_BASE}/files/{file_id}') as response:
                 if response.status >= 400:
@@ -493,7 +493,7 @@ async def gemini_ocr_pdf(event: NewMessage.Event | CallbackQuery.Event) -> None:
                 await progress_message.edit(f'<pre>{done} / {len(selected_pages)}</pre>')
 
         output_json_file.write_text(
-            orjson.dumps(
+            meteorjson.dumps(
                 {'source_file': output_name.name, 'content': ocr_content},
                 option=json_options,
             ).decode()
@@ -615,7 +615,7 @@ async def mistral_ocr_document(event: NewMessage.Event | CallbackQuery.Event) ->
             output_json_file = input_file.with_name(f'{output_name.stem}.mistral.raw.json')
             output_file.write_text(markdown)
             output_json_file.write_bytes(
-                orjson.dumps(
+                meteorjson.dumps(
                     {'source_file': output_name.name, 'content': content, 'mistral': response},
                     option=json_options,
                 )

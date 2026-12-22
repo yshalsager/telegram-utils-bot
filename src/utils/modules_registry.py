@@ -7,7 +7,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import cast
 
-import orjson
+import meteorjson
 from telethon.events import NewMessage
 
 from src import STATE_DIR
@@ -95,12 +95,14 @@ class ModuleRegistry:
 
     def _load_modules_status(self) -> dict[str, bool]:
         if self.modules_file.exists():
-            return cast(dict[str, bool], orjson.loads(self.modules_file.read_text()))
+            return cast(dict[str, bool], meteorjson.loads(self.modules_file.read_text()))
         return {module.name: True for module in self.modules}
 
     def _save_modules_status(self) -> None:
         self.modules_file.write_bytes(
-            orjson.dumps(self.modules_status, option=orjson.OPT_INDENT_2 | orjson.OPT_SORT_KEYS)
+            meteorjson.dumps(
+                self.modules_status, option=meteorjson.OPT_INDENT_2 | meteorjson.OPT_SORT_KEYS
+            )
         )
 
     def enable_module(self, module_name: str) -> None:

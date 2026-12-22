@@ -3,7 +3,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import ClassVar
 
-import orjson
+import meteorjson
 import regex as re
 from telethon.events import NewMessage
 
@@ -17,7 +17,7 @@ from src.utils.json_processing import json_options, process_dict
 
 async def to_json(event: NewMessage.Event) -> None:
     reply_message = await event.get_reply_message()
-    json_str = orjson.dumps(process_dict(reply_message.to_dict()), option=json_options).decode()
+    json_str = meteorjson.dumps(process_dict(reply_message.to_dict()), option=json_options).decode()
     json_html = html_escape(json_str)
     if len(json_html) > 4050:
         progress_message = await event.reply(t('sending_file'))

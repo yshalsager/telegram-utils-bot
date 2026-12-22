@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 from time import monotonic
 from urllib.parse import urlsplit
 
-import orjson
+import meteorjson
 
 from src import TMP_DIR
 from src.utils.i18n import t
@@ -57,8 +57,8 @@ def collect_cyberdrop_files(manifest: Path, output_dir: Path) -> tuple[list[Path
     with manifest.open('rb') as records:
         for line in records:
             try:
-                record = orjson.loads(line)
-            except orjson.JSONDecodeError:
+                record = meteorjson.loads(line)
+            except meteorjson.JSONDecodeError:
                 if not line.endswith(b'\n'):
                     break
                 raise
@@ -184,7 +184,7 @@ async def download_with_cyberdrop(url: str) -> AsyncIterator[tuple[list[Path], s
                     }
                 },
             }
-            (appdata / 'config.yaml').write_bytes(orjson.dumps(config))
+            (appdata / 'config.yaml').write_bytes(meteorjson.dumps(config))
             if disk_usage(job).free < MIN_FREE_BYTES:
                 raise RuntimeError(t('cyberdrop_low_space'))
             code, warning = await run_cyberdrop(executable, url, job)

@@ -230,7 +230,7 @@ uv run -m src
 - [aria2](https://aria2.github.io/)
 - [yt-dlp](https://github.com/yt-dlp/yt-dlp)
 - [Cyberdrop-DL](https://github.com/Cyberdrop-DL/cyberdrop-dl)
-- [orjson](https://github.com/ijl/orjson/)
+- [meteorjson](https://github.com/trailofbits/meteorjson)
 - [regex](https://github.com/mrabarnett/mrab-regex)
 - [search-engine-parser](https://github.com/bisohns/search-engine-parser)
 - [PyMuPDF](https://github.com/pymupdf/PyMuPDF)
