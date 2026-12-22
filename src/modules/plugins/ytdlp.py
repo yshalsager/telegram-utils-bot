@@ -8,6 +8,7 @@ from asyncio import (
 )
 from contextlib import suppress
 from functools import partial
+from math import isfinite
 from os import getenv
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -17,7 +18,7 @@ from urllib.parse import urlsplit
 
 import orjson
 import regex as re
-from humanize import naturalsize
+from humanize import i18n, naturalsize, precisedelta
 from telethon import Button
 from telethon.events import CallbackQuery, NewMessage
 from telethon.tl.custom import Message
@@ -771,6 +772,82 @@ def playlist_selection_condition(event: NewMessage.Event, reply: Message | None)
     )
 
 
+def format_playlist_length(info: dict[str, Any]) -> str:
+    entries = info['entries']
+    count = max(len(entries), info.get('playlist_count') or 0)
+    unavailable = count - len(entries)
+    durations = []
+    for entry in entries:
+        if not entry or entry.get('availability') == 'private':
+            unavailable += 1
+            continue
+        duration = entry.get('duration')
+        if isinstance(duration, (int, float)) and isfinite(duration) and duration > 0:
+            durations.append(duration)
+        elif entry.get('title') in ('[Private video]', '[Deleted video]'):
+            unavailable += 1
+
+    positions = f'1–{count}, ' if count > 1 else ''
+    lines = [
+        t('ytplaylistlength_count', videos=count, positions=positions, unavailable=unavailable)
+    ]
+    unknown = count - unavailable - len(durations)
+    if unknown:
+        lines.append(t('ytplaylistlength_unknown', videos=unknown))
+    if not durations:
+        return '\n'.join([*lines, '', t('ytplaylistlength_no_durations')])
+
+    total = sum(durations)
+    duration_text = partial(precisedelta, format='%0.0f', suppress=['months', 'years'])
+    arabic = getenv('BOT_LANGUAGE', '').split('_', 1)[0] == 'ar'
+    if arabic:
+        i18n.activate('ar')
+    try:
+        lines.extend(
+            [
+                '',
+                t(
+                    'ytplaylistlength_average',
+                    duration=duration_text(round(total / len(durations))),
+                ),
+                t('ytplaylistlength_total', duration=duration_text(round(total))),
+                '',
+            ]
+        )
+        lines.extend(
+            t(
+                'ytplaylistlength_speed',
+                speed=f'{speed:.2f}',
+                duration=duration_text(round(total / speed)),
+            )
+            for speed in (1.25, 1.5, 1.75, 2.0)
+        )
+    finally:
+        if arabic:
+            i18n.deactivate()
+    return '\n'.join(lines)
+
+
+async def get_playlist_length(event: NewMessage.Event | CallbackQuery.Event) -> None:
+    message = await get_target_message(event)
+    link = extract_link(message.raw_text or '') if message else None
+    if not link or not PLAYLIST_LINK.fullmatch(link):
+        await event.reply(t('no_valid_url_found'))
+        return
+    progress = await send_progress_message(event, t('fetching_information'))
+    try:
+        info = await ydl_extract(
+            link, {**params, 'extract_flat': 'in_playlist', 'noplaylist': False}, download=False
+        )
+    except Exception as error:  # noqa: BLE001
+        await progress.edit(t('an_error_occurred', error=f'\n{format_pre_block(str(error))}'))
+        return
+    if not info or info.get('entries') is None:
+        await progress.edit(t('ytplaylistlength_not_playlist'))
+        return
+    await progress.edit(format_playlist_length(info), parse_mode=None)
+
+
 async def request_playlist_selection(event: NewMessage.Event | CallbackQuery.Event) -> None:
     if not isinstance(event, CallbackQuery.Event):
         await event.reply(t('ytselect_prompt'))
@@ -1115,6 +1192,13 @@ class YTDLP(ModuleBase):
             description=t('_ytdown_description'),
             pattern=re.compile(rf'^/ytdown\s+{HTTP_URL_PATTERN}(?:\s+\S+)?$'),
             condition=has_valid_url,
+            is_applicable_for_reply=True,
+        ),
+        'ytplaylistlength': Command(
+            handler=get_playlist_length,
+            description=t('_ytplaylistlength_description'),
+            pattern=re.compile(rf'^/ytplaylistlength\s+{PLAYLIST_LINK.pattern}$', re.I),
+            condition=playlist_selection_condition,
             is_applicable_for_reply=True,
         ),
         'ytselect': Command(

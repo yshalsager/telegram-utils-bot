@@ -6,12 +6,90 @@ from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, Mock, patch
 
 from src.modules.plugins import ytdlp
-from src.utils.i18n import t
+from src.utils.i18n import get_translator, t
 from src.utils.reply import ReplyPromptManager
 from telethon.events import CallbackQuery, NewMessage
 
 VIDEO = 'https://www.youtube.com/watch?v=abcdefghijk'
 PLAYLIST = 'https://www.youtube.com/playlist?list=PLabc'
+
+
+class PlaylistLengthTest(IsolatedAsyncioTestCase):
+    async def test_playlist_button_fetches_only_metadata_and_reports_times(self) -> None:
+        event = Mock(spec=CallbackQuery.Event)
+        info = {
+            'playlist_count': 6,
+            'entries': [
+                {'duration': 60},
+                {'duration': 90, 'title': '[Deleted video]', 'availability': 'public'},
+                {'title': '[Deleted video]'},
+                None,
+                {'id': 'live'},
+            ],
+        }
+        progress = AsyncMock()
+        with (
+            patch.object(
+                ytdlp,
+                'get_target_message',
+                AsyncMock(return_value=SimpleNamespace(raw_text=PLAYLIST)),
+            ),
+            patch.object(ytdlp, 'send_progress_message', AsyncMock(return_value=progress)),
+            patch.object(ytdlp, 'ydl_extract', AsyncMock(return_value=info)) as extract,
+            patch.dict('os.environ', {'BOT_LANGUAGE': 'en_US'}),
+        ):
+            await ytdlp.YTDLP().handle(event, 'ytplaylistlength')
+        assert extract.await_args
+        assert extract.await_args.args[0] == PLAYLIST
+        assert extract.await_args.args[1]['extract_flat'] == 'in_playlist'
+        assert extract.await_args.args[1]['noplaylist'] is False
+        assert extract.await_args.kwargs == {'download': False}
+        progress.edit.assert_awaited_once_with(
+            '\n'.join(
+                [
+                    t('ytplaylistlength_count', videos=6, positions='1–6, ', unavailable=3),
+                    t('ytplaylistlength_unknown', videos=1),
+                    '',
+                    t('ytplaylistlength_average', duration='1 minute and 15 seconds'),
+                    t('ytplaylistlength_total', duration='2 minutes and 30 seconds'),
+                    '',
+                    t('ytplaylistlength_speed', speed='1.25', duration='2 minutes'),
+                    t('ytplaylistlength_speed', speed='1.50', duration='1 minute and 40 seconds'),
+                    t('ytplaylistlength_speed', speed='1.75', duration='1 minute and 26 seconds'),
+                    t('ytplaylistlength_speed', speed='2.00', duration='1 minute and 15 seconds'),
+                ]
+            ),
+            parse_mode=None,
+        )
+
+    def test_arabic_durations_use_exact_days_without_changing_later_reports(self) -> None:
+        info = {'entries': [{'duration': 31 * 86400}]}
+        with (
+            patch.dict('os.environ', {'BOT_LANGUAGE': 'ar'}),
+            patch.object(ytdlp, 't', get_translator('ar')),
+        ):
+            assert 'المدة الإجمالية: 31 يومًا' in ytdlp.format_playlist_length(info)
+        with patch.dict('os.environ', {'BOT_LANGUAGE': 'en_US'}):
+            assert t('ytplaylistlength_total', duration='31 days') in ytdlp.format_playlist_length(
+                info
+            )
+
+    def test_command_is_exposed_only_for_playlist_links(self) -> None:
+        command = ytdlp.YTDLP.commands['ytplaylistlength']
+        assert command.is_applicable_for_reply
+        assert command.pattern.fullmatch(f'/ytplaylistlength {PLAYLIST}')
+        event = Mock(spec=NewMessage.Event, message=SimpleNamespace(raw_text=PLAYLIST))
+        assert command.condition(event, None)
+        event.message.raw_text = VIDEO
+        assert not command.condition(event, None)
+
+    def test_empty_playlist_does_not_report_zero_as_a_duration(self) -> None:
+        assert ytdlp.format_playlist_length({'entries': []}) == '\n\n'.join(
+            [
+                t('ytplaylistlength_count', videos=0, positions='', unavailable=0),
+                t('ytplaylistlength_no_durations'),
+            ]
+        )
 
 
 class SegmentInteractionsTest(IsolatedAsyncioTestCase):
