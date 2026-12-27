@@ -31,6 +31,8 @@ class WaraqaCommandTest(IsolatedAsyncioTestCase):
         self.download_options = []
         self.upload = AsyncMock()
         self.convert = AsyncMock(side_effect=self.make_outputs)
+        self.permissions = Mock(has_permission=Mock(return_value=False))
+        self.client = SimpleNamespace(permission_manager=self.permissions)
 
         @asynccontextmanager
         async def download(*args, **kwargs):
@@ -54,10 +56,12 @@ class WaraqaCommandTest(IsolatedAsyncioTestCase):
     def event(self, selection=''):
         return Mock(
             spec=NewMessage.Event,
+            sender_id=123,
+            client=self.client,
             message=SimpleNamespace(photo=None, file=None, raw_text=f'/waraqa {selection}'.strip()),
         )
 
-    async def make_outputs(self, input_file, output_dir, pages, title, progress, *, model):
+    async def make_outputs(self, input_file, output_dir, pages, title, progress, *, model, timeout):
         output_dir.mkdir()
         names = ['book.txt', 'book.docx', 'book.epub']
         if input_file.suffix == '.pdf':
@@ -69,7 +73,13 @@ class WaraqaCommandTest(IsolatedAsyncioTestCase):
         return paths
 
     async def test_submenu_offers_both_models_before_starting_ocr(self) -> None:
-        event = Mock(spec=CallbackQuery.Event, data=b'm|waraqa', edit=AsyncMock())
+        event = Mock(
+            spec=CallbackQuery.Event,
+            data=b'm|waraqa',
+            edit=AsyncMock(),
+            sender_id=123,
+            client=self.client,
+        )
         await PDF().handle(event, 'waraqa')
         self.convert.assert_not_awaited()
         assert [row[0].data for row in event.edit.await_args.kwargs['buttons']] == [
@@ -84,6 +94,19 @@ class WaraqaCommandTest(IsolatedAsyncioTestCase):
                 assert self.convert.await_args
                 assert self.convert.await_args.kwargs['model'] == model
                 assert self.upload.await_args_list[-4].args[1].name == f'كتاب.{label}.txt'
+
+    async def test_timeout_matches_streamed_commands_for_each_permission_tier(self) -> None:
+        for admin, bypass, seconds in (
+            (False, False, 600),
+            (False, True, 3600),
+            (True, False, 21600),
+        ):
+            with self.subTest(admin=admin, bypass=bypass):
+                self.permissions.has_permission.return_value = bypass
+                with patch('src.modules.plugins.run.BOT_ADMINS', [123] if admin else []):
+                    await waraqa_ocr(self.event())
+                assert self.convert.await_args
+                assert self.convert.await_args.kwargs['timeout'] == seconds
 
     async def test_reply_command_selects_pages_uploads_and_cleans(self) -> None:
         await waraqa_ocr(self.event('1,3'))

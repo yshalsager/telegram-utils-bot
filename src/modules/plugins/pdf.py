@@ -21,7 +21,7 @@ from telethon.tl.custom import Message
 
 from src import PARENT_DIR, TMP_DIR
 from src.modules.base import ModuleBase
-from src.modules.plugins.run import stream_shell_output
+from src.modules.plugins.run import get_stream_timeout, stream_shell_output
 from src.utils.command import Command
 from src.utils.downloads import (
     download_to_temp_file,
@@ -985,6 +985,7 @@ async def waraqa_ocr(event: NewMessage.Event | CallbackQuery.Event) -> None:
                         pages,
                         title,
                         report,
+                        timeout=get_stream_timeout(event),
                         model=model,
                     )
                     label = 'waraqa-turath' if model == 'turath' else 'waraqa'

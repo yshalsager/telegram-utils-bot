@@ -11,7 +11,6 @@ from sys import executable
 from src import PARENT_DIR
 from src.utils.i18n import t
 
-TIMEOUT_SECONDS = 3600
 job_slot = asyncio.Semaphore(1)
 
 
@@ -22,6 +21,7 @@ async def convert_with_waraqa(
     title: str,
     progress: Callable[[int], Awaitable[None]],
     *,
+    timeout: int,
     model: str = 'standard',
 ) -> list[Path]:
     output_dir.mkdir()
@@ -46,7 +46,7 @@ async def convert_with_waraqa(
         waiter = asyncio.create_task(process.wait())
         completed = 0
         try:
-            async with asyncio.timeout(TIMEOUT_SECONDS):
+            async with asyncio.timeout(timeout):
                 while not waiter.done():
                     await asyncio.wait((waiter,), timeout=2)
                     if progress_file.exists():

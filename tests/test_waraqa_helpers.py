@@ -197,10 +197,12 @@ class WaraqaWorkerTest(IsolatedAsyncioTestCase):
         replacement.start()
         self.addCleanup(replacement.stop)
 
-    async def convert(self, mode):
+    async def convert(self, mode, *, timeout=10):
         input_file = self.root / f'{mode}.pdf'
         input_file.write_text('input')
-        return await convert_with_waraqa(input_file, self.output, [1], 'كتاب', self.progress)
+        return await convert_with_waraqa(
+            input_file, self.output, [1], 'كتاب', self.progress, timeout=timeout
+        )
 
     def assert_child_stopped(self, pid):
         status = subprocess.run(  # noqa: S603
@@ -242,8 +244,8 @@ class WaraqaWorkerTest(IsolatedAsyncioTestCase):
 
     async def test_timeout_stops_worker_and_children(self) -> None:
         try:
-            with patch('src.utils.waraqa.TIMEOUT_SECONDS', 1), self.assertRaises(TimeoutError):  # noqa: PT027
-                await self.convert('slow')
+            with self.assertRaises(TimeoutError):  # noqa: PT027
+                await self.convert('slow', timeout=1)
             self.assert_child_stopped(int((self.output / 'child.pid').read_text()))
         finally:
             self.stop_child()
