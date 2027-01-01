@@ -2,7 +2,7 @@ import asyncio
 import logging
 from asyncio.subprocess import PIPE, Process
 from collections.abc import AsyncGenerator
-from contextlib import suppress
+from contextlib import aclosing, suppress
 from html import escape
 from os import getpgid, killpg, setsid
 from shlex import split as shlex_split
@@ -53,8 +53,9 @@ async def run_subprocess_shell(
         cwd=kwargs.pop('cwd', TMP_DIR),
         **kwargs,
     )
-    async for line, code in _run_subprocess(process, cmd, timeout=timeout):
-        yield line, code
+    async with aclosing(_run_subprocess(process, cmd, timeout=timeout)) as output:
+        async for line in output:
+            yield line
 
 
 async def run_subprocess_exec(
@@ -64,8 +65,9 @@ async def run_subprocess_exec(
     process: Process = await asyncio.create_subprocess_exec(
         *args, stdout=PIPE, stderr=PIPE, preexec_fn=setsid, cwd=kwargs.pop('cwd', TMP_DIR), **kwargs
     )
-    async for line, code in _run_subprocess(process, cmd, timeout=timeout):
-        yield line, code
+    async with aclosing(_run_subprocess(process, cmd, timeout=timeout)) as output:
+        async for line in output:
+            yield line
 
 
 async def _run_subprocess(  # noqa: C901, PLR0912
@@ -137,7 +139,8 @@ async def _run_subprocess(  # noqa: C901, PLR0912
             with suppress(ProcessLookupError):
                 pgid = getpgid(process.pid)
                 killpg(pgid, SIGKILL)
-            await process.wait()
+            # Waiting alone can hang when a pipe is full and its reader was cancelled.
+            await process.communicate()
 
     if return_code is not None:
         yield output, return_code

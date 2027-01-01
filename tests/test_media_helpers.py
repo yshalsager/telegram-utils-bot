@@ -1,10 +1,12 @@
 import asyncio
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
+from sys import executable
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from typing import Any
-from unittest import TestCase
-from unittest.mock import AsyncMock, patch
+from unittest import IsolatedAsyncioTestCase, TestCase
+from unittest.mock import AsyncMock, Mock, patch
 
 from src.modules.plugins.media import (
     ALLOWED_SPEED_FACTORS,
@@ -58,8 +60,111 @@ from src.modules.plugins.media import (
     parse_time_ranges,
     parse_timestamp,
     supports_audio_thumbnail_message,
+    video_encode_x265,
     video_thumbnail_timestamps,
 )
+from src.modules.plugins.run import stream_shell_output
+from src.utils.i18n import t
+from telethon.errors import FloodWaitError
+from telethon.events import NewMessage
+
+
+class MediaEncodingFailureTest(IsolatedAsyncioTestCase):
+    async def test_x265_failure_reports_exit_code_and_removes_partial_output(self) -> None:
+        event = Mock(spec=NewMessage.Event, sender_id=None)
+        event.message = SimpleNamespace(text='/video x265 24')
+        status, progress = AsyncMock(), AsyncMock()
+
+        @asynccontextmanager
+        async def download(*args, temp_dir):
+            source = temp_dir / 'input.mp4'
+            source.write_bytes(b'input')
+            yield source
+
+        with (
+            TemporaryDirectory() as root,
+            patch('src.modules.plugins.media.TMP_DIR', Path(root)),
+            patch('src.modules.plugins.media.get_reply_message', AsyncMock(return_value=Mock())),
+            patch(
+                'src.modules.plugins.media.send_progress_message',
+                AsyncMock(side_effect=[status, progress]),
+            ),
+            patch('src.modules.plugins.media.download_to_temp_file', download),
+            patch('src.modules.plugins.media.get_download_name', return_value=Path('video.mp4')),
+            patch(
+                'src.modules.plugins.media.get_output_info',
+                AsyncMock(return_value={'acodec': 'aac'}),
+            ),
+            patch(
+                'src.modules.plugins.media.build_x265_command',
+                return_value='printf partial > "{output}"; printf "encoder stopped" >&2; exit 139',
+            ),
+            patch('src.modules.plugins.run.get_stream_timeout', return_value=10),
+            patch('src.modules.plugins.media.upload_file', AsyncMock()) as upload,
+        ):
+            await video_encode_x265(event)
+            upload.assert_not_awaited()
+            assert not list(Path(root).iterdir())
+        status.edit.assert_awaited_once()
+        assert status.edit.await_args.args[0].startswith(
+            t('process_failed_with_return_code', code=139)
+        )
+        assert 'encoder stopped' in progress.edit.await_args.args[0]
+
+    async def test_cancel_during_progress_edit_waits_for_encoder(self) -> None:
+        editing = asyncio.Event()
+
+        async def edit(*args):
+            editing.set()
+            await asyncio.sleep(30)
+
+        process = await asyncio.create_subprocess_exec(
+            executable,
+            '-c',
+            'import os, time; os.write(2, b"x" * 1_000_000); time.sleep(30)',
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            start_new_session=True,
+            limit=4096,
+        )
+        try:
+            with (
+                patch(
+                    'src.utils.run.asyncio.create_subprocess_shell', AsyncMock(return_value=process)
+                ),
+                patch('src.modules.plugins.run.get_stream_timeout', return_value=10),
+                patch('src.modules.plugins.run.SECONDS_TO_WAIT', 0),
+            ):
+                task = asyncio.create_task(
+                    stream_shell_output(Mock(), 'encoder', AsyncMock(), AsyncMock(edit=edit))
+                )
+                try:
+                    await asyncio.wait_for(editing.wait(), timeout=5)
+                    await asyncio.sleep(0.2)  # Let stderr fill while the progress edit is blocked.
+                finally:
+                    task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await asyncio.wait_for(task, timeout=5)
+                assert process.returncode is not None
+        finally:
+            if process.returncode is None:
+                process.kill()
+            await process.communicate()
+
+    async def test_final_progress_rate_limit_does_not_hide_exit_code(self) -> None:
+        status = AsyncMock()
+        progress = AsyncMock()
+        progress.edit.side_effect = FloodWaitError(None, capture=60)
+        with (
+            patch('src.modules.plugins.run.get_stream_timeout', return_value=10),
+            patch('src.modules.plugins.run.SECONDS_TO_WAIT', 60),
+        ):
+            message, code = await stream_shell_output(
+                Mock(sender_id=None), 'exit 139', status, progress
+            )
+        assert code == 139
+        assert message.startswith(t('process_failed_with_return_code', code=139))
+        status.edit.assert_awaited_once_with(message)
 
 
 class MediaTimeRangeHelpersTest(TestCase):

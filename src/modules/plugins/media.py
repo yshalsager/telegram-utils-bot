@@ -6,6 +6,7 @@ from os import getenv
 from pathlib import Path
 from shlex import quote
 from shutil import rmtree
+from tempfile import TemporaryDirectory
 from typing import Any, ClassVar, cast
 from uuid import uuid4
 
@@ -851,13 +852,15 @@ async def process_media(  # noqa: PLR0917
     status_message = await send_progress_message(event, t('starting_process'))
     progress_message = await send_progress_message(event, f'<pre>{t("process_output")}:</pre>')
 
-    async with download_to_temp_file(
-        event, reply_message, progress_message, temp_dir=TMP_DIR
-    ) as temp_file_path:
+    async with AsyncExitStack() as stack:
+        workspace = Path(stack.enter_context(TemporaryDirectory(dir=TMP_DIR, prefix='media-')))
+        temp_file_path = await stack.enter_async_context(
+            download_to_temp_file(event, reply_message, progress_message, temp_dir=workspace)
+        )
         if get_file_name:
-            input_file = get_download_name(reply_message)
-            output_file = (temp_file_path.parent / input_file).with_suffix(output_suffix)
-            if output_file.name == input_file.name:
+            input_name = get_download_name(reply_message).name
+            output_file = (workspace / input_name).with_suffix(output_suffix)
+            if output_file.name == input_name:
                 output_file = output_file.with_name(f'_{output_file.name}')
         else:
             output_file = temp_file_path.with_suffix(output_suffix)
@@ -877,12 +880,12 @@ async def process_media(  # noqa: PLR0917
         else:
             ffmpeg_command = ffmpeg_command.format(input=input_path, output=output_path)
 
-        status = await stream_shell_output(event, ffmpeg_command, status_message, progress_message)
-        data['status_text'] = status
-        failed_marker = t('process_failed_with_return_code', code=1).split('1', 1)[0]
-        if failed_marker and failed_marker in status:
-            await status_message.edit(t('process_failed'))
+        status, code = await stream_shell_output(
+            event, ffmpeg_command, status_message, progress_message
+        )
+        if code != 0:
             return data
+        data['status_text'] = status
         if not output_file.exists() or not output_file.stat().st_size:
             await status_message.edit(t('process_failed'))
             return data
@@ -897,10 +900,6 @@ async def process_media(  # noqa: PLR0917
             **upload_params,
         )
         data['output_size'] = output_file.stat().st_size
-
-        output_file.unlink(missing_ok=True)
-        if thumb := upload_params.get('thumb'):
-            Path(thumb).unlink(missing_ok=True)
 
     await status_message.edit(feedback_text)
     data['status_message'] = status_message
@@ -1369,13 +1368,10 @@ async def _set_audio_thumbnail_process(event: NewMessage.Event, files: list[int]
             return
 
         command = build_audio_thumbnail_command(input_file, thumbnail_file, output_file)
-        status = await stream_shell_output(event, command, status_message, progress_message)
-        failed_marker = t('process_failed_with_return_code', code=1).split('1', 1)[0]
-        if (
-            (failed_marker and failed_marker in status)
-            or not output_file.exists()
-            or not output_file.stat().st_size
-        ):
+        _, code = await stream_shell_output(event, command, status_message, progress_message)
+        if code != 0:
+            return
+        if not output_file.exists() or not output_file.stat().st_size:
             await status_message.edit(t('audio_thumbnail_update_failed'))
             return
 
@@ -2016,6 +2012,8 @@ async def compress_video(event: NewMessage.Event | CallbackQuery.Event) -> None:
     data = await process_media(
         event, ffmpeg_command, reply_message.file.ext, feedback_text=t('video_compressed')
     )
+    if 'output_size' not in data:
+        return
     compression_ratio = (1 - (data['output_size'] / reply_message.file.size)) * 100
     feedback_text = (
         f'\n{t("target_compression")}: {target_percentage}%\n'
@@ -2065,6 +2063,8 @@ async def video_encode_x265(event: NewMessage.Event | CallbackQuery.Event) -> No
         feedback_text=t('video_x265_encoded'),
         command_builder=build_x265_process_command,
     )
+    if 'output_size' not in data:
+        return
 
     compression_ratio = (1 - (data['output_size'] / reply_message.file.size)) * 100
     feedback_text = f'\n{t("compression_ratio")}: {compression_ratio:.2f}%\n'

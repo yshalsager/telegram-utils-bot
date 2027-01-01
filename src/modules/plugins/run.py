@@ -1,5 +1,5 @@
 from asyncio import sleep
-from contextlib import suppress
+from contextlib import aclosing, suppress
 from datetime import UTC, datetime, timedelta
 from tempfile import NamedTemporaryFile
 from typing import ClassVar
@@ -42,9 +42,10 @@ async def stream_shell_output(  # noqa: C901
     cmd: str,
     status_message: Message | None = None,
     progress_message: Message | None = None,
+    *,
     shell: bool = True,
     max_length: int = MAX_MESSAGE_LENGTH,
-) -> str:
+) -> tuple[str, int | None]:
     owns_progress_message = progress_message is None
     if not status_message:
         status_message = await send_progress_message(event, t('starting_process'))
@@ -57,33 +58,34 @@ async def stream_shell_output(  # noqa: C901
     last_edit_time = datetime.now(UTC)
     edit_interval = timedelta(seconds=SECONDS_TO_WAIT)
 
-    async for full_log, return_code in runner(cmd, timeout=timeout):
-        buffer, code = full_log, return_code
-        if bool(buffer.strip()):
-            current_time = datetime.now(UTC)
-            if current_time - last_edit_time >= edit_interval:
-                try:
-                    await progress_message.edit(format_pre_block(buffer, max_length, tail=True))
-                    last_edit_time = current_time
-                    edit_interval = timedelta(seconds=SECONDS_TO_WAIT)
-                except MessageNotModifiedError:
-                    pass
-                except FloodWaitError as e:
-                    edit_interval = timedelta(seconds=e.seconds) + timedelta(
-                        seconds=SECONDS_TO_WAIT
-                    )
-            else:
-                await sleep(0.1)
+    async with aclosing(runner(cmd, timeout=timeout)) as output:
+        async for full_log, return_code in output:
+            buffer, code = full_log, return_code
+            if bool(buffer.strip()):
+                current_time = datetime.now(UTC)
+                if current_time - last_edit_time >= edit_interval:
+                    try:
+                        await progress_message.edit(format_pre_block(buffer, max_length, tail=True))
+                        last_edit_time = current_time
+                        edit_interval = timedelta(seconds=SECONDS_TO_WAIT)
+                    except MessageNotModifiedError:
+                        pass
+                    except FloodWaitError as e:
+                        edit_interval = timedelta(seconds=e.seconds) + timedelta(
+                            seconds=SECONDS_TO_WAIT
+                        )
+                else:
+                    await sleep(0.1)
 
     # Final update
-    if not buffer:
-        buffer = t('empty_output')
-    with suppress(MessageNotModifiedError):
-        await progress_message.edit(format_pre_block(buffer, max_length))
+    buffer = buffer or t('empty_output')
+    with suppress(MessageNotModifiedError, FloodWaitError):
+        await progress_message.edit(format_pre_block(buffer, max_length, tail=True))
 
-    status = (
-        t('process_completed') if code == 0 else t('process_failed_with_return_code', code=code)
+    status_key = {0: 'process_completed', None: 'process_failed'}.get(
+        code, 'process_failed_with_return_code'
     )
+    status = t(status_key, code=code)
     start_time = status_message.date
     if not isinstance(start_time, datetime):
         start_time = datetime.now(UTC)
@@ -110,7 +112,7 @@ async def stream_shell_output(  # noqa: C901
                 event.chat_id,
                 file=temp_file.name,
             )
-    return status
+    return status, code
 
 
 async def run_shell(event: NewMessage.Event) -> None:
